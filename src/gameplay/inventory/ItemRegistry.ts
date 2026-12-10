@@ -1,0 +1,245 @@
+import { VoxelBlockType } from '../../world/VoxelTypes';
+import {
+  EquipmentSlot,
+  ItemCategory,
+  ItemDefinition,
+  ItemId,
+} from './ItemTypes';
+
+export const ITEM_REGISTRY: Record<ItemId, ItemDefinition> = {
+  [ItemId.REGOLITH_BLOCK]: {
+    id: ItemId.REGOLITH_BLOCK,
+    name: 'Alien Regolith',
+    shortName: 'Regolith',
+    description: 'Compacted silicate surface soil harvested from the exoplanet crust.',
+    category: ItemCategory.BLOCK,
+    maxStack: 64,
+    placeableBlock: VoxelBlockType.REGOLITH,
+  },
+  [ItemId.BASALT_BLOCK]: {
+    id: ItemId.BASALT_BLOCK,
+    name: 'Lunar Basalt',
+    shortName: 'Basalt',
+    description: 'Dense dark volcanic bedrock suitable for structural blocks and alloy refining.',
+    category: ItemCategory.BLOCK,
+    maxStack: 64,
+    placeableBlock: VoxelBlockType.BASALT,
+  },
+  [ItemId.OBSIDIAN_BLOCK]: {
+    id: ItemId.OBSIDIAN_BLOCK,
+    name: 'Exo-Obsidian',
+    shortName: 'Obsidian',
+    description: 'Deep thermal glass mineral prized for pressure-sealed suit hardware.',
+    category: ItemCategory.BLOCK,
+    maxStack: 64,
+    placeableBlock: VoxelBlockType.OBSIDIAN,
+  },
+  [ItemId.AETHER_CRYSTAL]: {
+    id: ItemId.AETHER_CRYSTAL,
+    name: 'Aether Crystal',
+    shortName: 'Crystal',
+    description: 'Oxygen-bearing luminescent crystal harvested from surface ore veins.',
+    category: ItemCategory.RESOURCE,
+    maxStack: 64,
+    placeableBlock: VoxelBlockType.CRYSTAL_ORE,
+  },
+  [ItemId.CRATER_DUST_BLOCK]: {
+    id: ItemId.CRATER_DUST_BLOCK,
+    name: 'Ochre Crater Dust',
+    shortName: 'Crater Dust',
+    description: 'Iron-rich impact sediment used in alloy plating and oxygen scrubbers.',
+    category: ItemCategory.BLOCK,
+    maxStack: 64,
+    placeableBlock: VoxelBlockType.CRATER_DUST,
+  },
+  [ItemId.ALLOY_PLATE_BLOCK]: {
+    id: ItemId.ALLOY_PLATE_BLOCK,
+    name: 'Landing Pad Alloy',
+    shortName: 'Alloy Plate',
+    description: 'Reinforced orbital composite plate for shelters and fabrication.',
+    category: ItemCategory.BLOCK,
+    maxStack: 64,
+    placeableBlock: VoxelBlockType.ALLOY_PLATE,
+  },
+  [ItemId.OXYGEN_CANISTER]: {
+    id: ItemId.OXYGEN_CANISTER,
+    name: 'Emergency O₂ Canister',
+    shortName: 'O₂ Canister',
+    description: 'Pressurized breathable oxygen reserve. Restores +40 O₂ immediately.',
+    category: ItemCategory.CONSUMABLE,
+    maxStack: 16,
+    consumable: { restoreOxygen: 40 },
+  },
+  [ItemId.MED_GEL_PATCH]: {
+    id: ItemId.MED_GEL_PATCH,
+    name: 'Emergency Med-Gel',
+    shortName: 'Med-Gel',
+    description: 'Bio-polymer trauma patch. Restores +35 suit vitality immediately.',
+    category: ItemCategory.CONSUMABLE,
+    maxStack: 16,
+    consumable: { restoreHealth: 35 },
+  },
+  [ItemId.PORTABLE_LIGHT]: {
+    id: ItemId.PORTABLE_LIGHT,
+    name: 'Portable Light Beacon',
+    shortName: 'Light Beacon',
+    description: 'Deployable solid-state field lantern that illuminates nearby dark terrain.',
+    category: ItemCategory.UTILITY,
+    maxStack: 8,
+    deployableLight: true,
+  },
+  [ItemId.STANDARD_O2_TANK]: {
+    id: ItemId.STANDARD_O2_TANK,
+    name: 'Standard O₂ Tank',
+    shortName: 'Std O₂ Tank',
+    description: 'Factory EVA reserve cylinder rated for 100 units of breathable oxygen.',
+    category: ItemCategory.EQUIPMENT,
+    maxStack: 1,
+    equipment: {
+      slot: EquipmentSlot.OXYGEN_TANK,
+      maxOxygenBonus: 0,
+    },
+  },
+  [ItemId.IMPROVED_O2_TANK]: {
+    id: ItemId.IMPROVED_O2_TANK,
+    name: 'Improved O₂ Tank',
+    shortName: 'Mk-II O₂ Tank',
+    description: 'High-pressure dual-cell reserve increasing maximum oxygen capacity to 160.',
+    category: ItemCategory.EQUIPMENT,
+    maxStack: 1,
+    equipment: {
+      slot: EquipmentSlot.OXYGEN_TANK,
+      maxOxygenBonus: 60,
+    },
+  },
+  [ItemId.REINFORCED_SUIT_SEAL]: {
+    id: ItemId.REINFORCED_SUIT_SEAL,
+    name: 'Reinforced Suit Seal',
+    shortName: 'Suit Seal',
+    description: 'Obsidian-lined gasket reducing O₂ usage by 25% and boosting max health by +25.',
+    category: ItemCategory.EQUIPMENT,
+    maxStack: 1,
+    equipment: {
+      slot: EquipmentSlot.SUIT_MOD,
+      oxygenConsumptionMultiplier: 0.75,
+      maxHealthBonus: 25,
+    },
+  },
+  [ItemId.POWER_CELL]: {
+    id: ItemId.POWER_CELL,
+    name: 'Power Cell',
+    shortName: 'Power Cell',
+    description: 'High-density crystalline energy capacitor crafted from Aether Crystals and Alloy Plates for spacecraft power restoration.',
+    category: ItemCategory.UTILITY,
+    maxStack: 16,
+  },
+  [ItemId.LIFE_SUPPORT_FILTER]: {
+    id: ItemId.LIFE_SUPPORT_FILTER,
+    name: 'Life-Support Filter',
+    shortName: 'O₂ Filter',
+    description: 'Atmospheric CO₂ scrubber cartridge fabricated for spacecraft life-support systems.',
+    category: ItemCategory.UTILITY,
+    maxStack: 16,
+  },
+  [ItemId.ELECTRONIC_COMPONENTS]: {
+    id: ItemId.ELECTRONIC_COMPONENTS,
+    name: 'Electronic Parts',
+    shortName: 'Electronics',
+    description: 'Regulated circuit boards and solid-state relays used for station auxiliary power and communications hardware.',
+    category: ItemCategory.UTILITY,
+    maxStack: 16,
+  },
+  [ItemId.COMMS_RELAY_MODULE]: {
+    id: ItemId.COMMS_RELAY_MODULE,
+    name: 'Comms Relay Module',
+    shortName: 'Comms Relay',
+    description: 'High-gain narrowband signal transceiver fabricated to restore long-range communication arrays.',
+    category: ItemCategory.UTILITY,
+    maxStack: 8,
+  },
+  [ItemId.RESEARCH_DATA_CORE]: {
+    id: ItemId.RESEARCH_DATA_CORE,
+    name: 'Research Data Core',
+    shortName: 'Data Core',
+    description: 'Encrypted archival memory core recovered from Outpost-04 containing sub-glacial NOVA-7 survey telemetry.',
+    category: ItemCategory.RESOURCE,
+    maxStack: 4,
+  },
+  [ItemId.SUBGLACIAL_CRYSTAL]: {
+    id: ItemId.SUBGLACIAL_CRYSTAL,
+    name: 'Sub-Glacial Crystal',
+    shortName: 'Cryo Crystal',
+    description: 'High-purity piezoresonant crystal harvested from NOVA-7 sub-glacial drill cavities, usable in electronics and harmonic receivers.',
+    category: ItemCategory.RESOURCE,
+    maxStack: 16,
+  },
+  [ItemId.NAVIGATION_COMPONENT]: {
+    id: ItemId.NAVIGATION_COMPONENT,
+    name: 'Navigation Component',
+    shortName: 'Nav Coupling',
+    description: 'Precision inertial bus coupling recovered from the Restricted Observation Chamber to interface with Helios-Four navigation vaults.',
+    category: ItemCategory.UTILITY,
+    maxStack: 1,
+  },
+  [ItemId.DEEP_SIGNAL_DATA]: {
+    id: ItemId.DEEP_SIGNAL_DATA,
+    name: 'Deep Signal Data',
+    shortName: 'Signal Data',
+    description: 'Decrypted 142.8 MHz sub-glacial waveform packet linking the deep cavity resonance to your damaged spacecraft.',
+    category: ItemCategory.RESOURCE,
+    maxStack: 1,
+  },
+  [ItemId.LOST_NAVIGATION_CORE]: {
+    id: ItemId.LOST_NAVIGATION_CORE,
+    name: 'Lost Navigation Core',
+    shortName: 'Nav Core',
+    description: 'Recovered orbital astrogation processor salvaged from the deep Navigation Archive Vault.',
+    category: ItemCategory.UTILITY,
+    maxStack: 1,
+  },
+  [ItemId.PROPULSION_COMPONENT]: {
+    id: ItemId.PROPULSION_COMPONENT,
+    name: 'Propulsion Thruster Assembly',
+    shortName: 'Thruster Unit',
+    description: 'Vector-regulated main engine injector and combustion manifold built for Aethelgard-IV propulsion overhaul.',
+    category: ItemCategory.UTILITY,
+    maxStack: 8,
+  },
+  [ItemId.FUEL_CELL]: {
+    id: ItemId.FUEL_CELL,
+    name: 'Cryogenic Fuel Cell',
+    shortName: 'Fuel Cell',
+    description: 'Stabilized sub-glacial crystal propellant canister engineered to charge the spacecraft departure tanks.',
+    category: ItemCategory.UTILITY,
+    maxStack: 8,
+  },
+  [ItemId.LAUNCH_CONTROL_MODULE]: {
+    id: ItemId.LAUNCH_CONTROL_MODULE,
+    name: 'Launch Control Module',
+    shortName: 'Launch Ctrl',
+    description: 'Synchronized cockpit telemetry controller linking engine thrust, fuel manifolds, and orbital uplink.',
+    category: ItemCategory.UTILITY,
+    maxStack: 4,
+  },
+};
+
+const BLOCK_TO_ITEM_MAP: Partial<Record<VoxelBlockType, ItemId>> = {
+  [VoxelBlockType.REGOLITH]: ItemId.REGOLITH_BLOCK,
+  [VoxelBlockType.BASALT]: ItemId.BASALT_BLOCK,
+  [VoxelBlockType.OBSIDIAN]: ItemId.OBSIDIAN_BLOCK,
+  [VoxelBlockType.CRYSTAL_ORE]: ItemId.AETHER_CRYSTAL,
+  [VoxelBlockType.CRATER_DUST]: ItemId.CRATER_DUST_BLOCK,
+  [VoxelBlockType.ALLOY_PLATE]: ItemId.ALLOY_PLATE_BLOCK,
+};
+
+export function getItemDefinition(itemId: ItemId): ItemDefinition {
+  return ITEM_REGISTRY[itemId];
+}
+
+export function isValidItemId(value: unknown): value is ItemId {
+  return typeof value === 'string' && value in ITEM_REGISTRY;
+}
+
+export function getItemIdForBlockType(blockType: VoxelBlockType): ItemId | null {
+  return BLOCK_TO_ITEM_MAP[blockType] ?? null;
+}

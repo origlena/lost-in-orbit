@@ -1,0 +1,6 @@
+{
+  "name": "Lost in Orbit",
+  "description": "A browser-based 3D voxel space survival game set on an unknown alien planet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
