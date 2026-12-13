@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Compass,
+  GitBranch,
   Hammer,
   Heart,
   Loader2,
@@ -28,6 +29,7 @@ import {
   RotateCw,
   Zap,
 } from 'lucide-react';
+import { AssetDebugHudState } from '../assets/AssetDiagnostics';
 import {
   ActionFeedbackHud,
   CameraMode,
@@ -35,6 +37,7 @@ import {
   InventoryHudState,
   SurvivalHudState,
   TargetBlockHudInfo,
+  TerrainDebugHudState,
   Vec3,
 } from '../engine/types';
 import { BaseHudState, BaseStructureId } from '../gameplay/base/BaseTypes';
@@ -53,10 +56,17 @@ import { ItemIcon } from './ItemIcon';
 import { OriDialoguePanel } from './OriDialoguePanel';
 import { TutorialCard } from './TutorialCard';
 import { NavigationGuidance } from '../gameplay/navigation/NavigationGuidanceSystem';
+import type { HybridNavigationHudState } from '../navigation/NavigationManager';
+import { WorldRuntimeType } from '../world/runtime/WorldRuntimeTypes';
 import { NavigationCompass } from './navigation/NavigationCompass';
+import type { CampaignHudState } from '../story/campaign';
+import type { MysteryBoardHudState } from '../story/investigation';
 
 interface GameHUDProps {
   cameraMode: CameraMode;
+  worldRuntimeType?: WorldRuntimeType;
+  terrainDebug?: TerrainDebugHudState | null;
+  assetDebug?: AssetDebugHudState | null;
   pointerLocked: boolean;
   muted: boolean;
   coords: Vec3;
@@ -70,6 +80,7 @@ interface GameHUDProps {
   objectives: ObjectiveHudState;
   persistence: PersistenceHudState;
   story: StoryHudState;
+  campaign?: CampaignHudState;
   outpost: OutpostHudSnapshot;
   underground: UndergroundHudSnapshot;
   launchPrep: LaunchPrepHudSnapshot;
@@ -96,15 +107,23 @@ interface GameHUDProps {
   onToggleMute: () => void;
   onPause: () => void;
   navigationGuidance?: NavigationGuidance | null;
+  hybridNavigation?: HybridNavigationHudState | null;
+  onRequestHint?: () => void;
+  onClearGuidance?: () => void;
   onToggleOri?: () => void;
   onToggleResearch?: () => void;
   onToggleCodex?: () => void;
   onToggleCreatureGuide?: () => void;
+  mysteryBoard?: MysteryBoardHudState;
+  onToggleMysteryBoard?: () => void;
   onScan?: () => void;
 }
 
 export function GameHUD({
   cameraMode,
+  worldRuntimeType = 'voxel',
+  terrainDebug = null,
+  assetDebug = null,
   pointerLocked,
   muted,
   coords,
@@ -118,6 +137,7 @@ export function GameHUD({
   objectives,
   persistence,
   story,
+  campaign,
   outpost,
   underground,
   launchPrep,
@@ -144,15 +164,36 @@ export function GameHUD({
   onToggleMute,
   onPause,
   navigationGuidance,
+  hybridNavigation,
+  onRequestHint,
+  onClearGuidance,
   onToggleOri,
   onToggleResearch,
   onToggleCodex,
   onToggleCreatureGuide,
+  mysteryBoard,
+  onToggleMysteryBoard,
   onScan,
 }: GameHUDProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showPortraitNotice, setShowPortraitNotice] = useState(false);
   const [systemsMenuOpen, setSystemsMenuOpen] = useState(false);
+  const [dismissedFeedbackId, setDismissedFeedbackId] = useState<number | null>(null);
+
+  const recentCampaignFeedback = campaign?.recentFeedback ?? null;
+  const recentCampaignFeedbackId = recentCampaignFeedback?.id ?? null;
+
+  useEffect(() => {
+    if (recentCampaignFeedbackId === null) return;
+    const timer = window.setTimeout(() => {
+      setDismissedFeedbackId(recentCampaignFeedbackId);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [recentCampaignFeedbackId]);
+
+  const showCampaignFeedbackBanner =
+    recentCampaignFeedback !== null &&
+    recentCampaignFeedback.id !== dismissedFeedbackId;
 
   useEffect(() => {
     if (anyModalOpen || pointerLocked) {
@@ -193,6 +234,7 @@ export function GameHUD({
     }
   };
 
+  const isTerrainMode = worldRuntimeType === 'terrain';
   const cameraLabel =
     cameraMode === CameraMode.FIRST_PERSON ? 'First-Person' : 'Third-Person';
 
@@ -286,14 +328,18 @@ export function GameHUD({
                 data-testid="hud-objective"
                 className="hud-panel rounded-sm px-2.5 py-2 sm:px-3.5 sm:py-2.5 flex flex-col gap-1 border-l-2 border-l-[#f59e0b]"
               >
-                <div className="flex items-center justify-between gap-2 font-mono-hud text-[9px] sm:text-[10px] tracking-[0.12em] uppercase text-sky-300">
+                <div className="flex items-center justify-between gap-2 font-mono-hud text-[9px] sm:text-[10px] tracking-[0.12em] uppercase text-sky-300 tabular-nums">
                   <span className="truncate font-semibold">
-                    {objectives.chapterLabel || 'CHAPTER 01'}
+                    {campaign
+                      ? `ACT ${campaign.currentActRoman} · CH ${String(campaign.currentChapterNumber).padStart(2, '0')}`
+                      : objectives.chapterLabel || 'CHAPTER 01'}
                   </span>
                   <span className="text-slate-400 shrink-0 truncate">
                     {story.campaignCompleted
                       ? 'Mission Complete'
-                      : objectives.missionTitle || 'Alone on NOVA-7'}
+                      : campaign
+                        ? `${campaign.currentChapterTitle} · ${campaign.completedChapterCount}/${campaign.totalChapterCount}`
+                        : objectives.missionTitle || 'Alone on NOVA-7'}
                   </span>
                 </div>
 
@@ -351,17 +397,97 @@ export function GameHUD({
                       <span className="text-slate-500 mr-0.5">Z</span>
                       {coords.z}
                     </span>
-                    <span
-                      data-testid="hud-chunk"
-                      className="hidden sm:inline text-slate-500"
-                    >
-                      · CH {playerChunk.x},{playerChunk.z}
-                    </span>
+                    {!isTerrainMode && (
+                      <span
+                        data-testid="hud-chunk"
+                        className="hidden sm:inline text-slate-500"
+                      >
+                        · CH {playerChunk.x},{playerChunk.z}
+                      </span>
+                    )}
                   </div>
                   <span className="hidden sm:inline text-amber-300/85 uppercase tracking-wider shrink-0">
                     {cameraLabel} · {grounded ? 'GND' : 'AIR'}
                   </span>
                 </div>
+                {isTerrainMode && terrainDebug?.enabled && (
+                  <div
+                    data-testid="hud-terrain-debug"
+                    className="mt-1 pt-1 border-t border-sky-400/25 font-mono-hud text-[9px] text-sky-300 flex flex-col gap-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        CHUNK ({terrainDebug.currentChunkX},{terrainDebug.currentChunkZ}) ·{' '}
+                        {terrainDebug.chunkCount} CHUNKS
+                      </span>
+                      <span className="text-slate-400">{terrainDebug.boundsLabel}</span>
+                    </div>
+                    {terrainDebug.debugLOD && terrainDebug.lodSummary && (
+                      <div
+                        data-testid="hud-terrain-debug-lod"
+                        className="text-emerald-300"
+                      >
+                        {terrainDebug.lodSummary}
+                      </div>
+                    )}
+                    {terrainDebug.debugStreaming && terrainDebug.streamingSummary && (
+                      <div
+                        data-testid="hud-terrain-debug-streaming"
+                        className="text-amber-300"
+                      >
+                        {terrainDebug.streamingSummary}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {assetDebug?.enabled && (
+                  <div
+                    data-testid="hud-asset-debug"
+                    className="mt-1 pt-1 border-t border-cyan-400/25 font-mono-hud text-[9px] text-cyan-200 flex flex-col gap-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        ASSETS [{assetDebug.qualityProfile}] · LOADED {assetDebug.loadedCount}/
+                        {assetDebug.totalRegistered}
+                      </span>
+                      <span className="text-slate-300">
+                        {assetDebug.memoryMB.toFixed(2)} MB
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-slate-300">
+                      <span>
+                        CACHED {assetDebug.cachedCount} · INST {assetDebug.activeModelInstances} · TEX{' '}
+                        {assetDebug.textureCount}
+                      </span>
+                      <span
+                        className={
+                          assetDebug.failedCount > 0 ? 'text-rose-400' : 'text-emerald-300'
+                        }
+                      >
+                        LOAD {assetDebug.loadingCount} · FAIL {assetDebug.failedCount}
+                      </span>
+                    </div>
+                    {assetDebug.entries.slice(0, 4).map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-2 text-[8.5px] text-slate-300"
+                      >
+                        <span className="truncate max-w-[140px]">{entry.id}</span>
+                        <span
+                          className={
+                            entry.state === 'FAILED'
+                              ? 'text-rose-400'
+                              : entry.state === 'INSTANTIATED'
+                                ? 'text-emerald-300'
+                                : 'text-cyan-300'
+                          }
+                        >
+                          {entry.state} ({entry.durationMs}ms · i:{entry.instances})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -385,10 +511,14 @@ export function GameHUD({
             )}
           </div>
 
-          {/* TOP CENTER: Navigation Compass (hidden in ultra-short phone landscape where vitals dock at top-center) */}
+          {/* TOP CENTER: Minimalist Hybrid Navigation Compass */}
           {!anyModalOpen && (
             <div className="hidden md:flex [@media(max-height:500px)]:hidden flex-col items-center pointer-events-none mt-0.5">
-              <NavigationCompass guidance={navigationGuidance ?? null} />
+              <NavigationCompass
+                hybridNavigation={hybridNavigation ?? null}
+                guidance={navigationGuidance ?? null}
+                onClearGuidance={onClearGuidance}
+              />
             </div>
           )}
 
@@ -617,6 +747,26 @@ export function GameHUD({
                   </button>
                 )}
 
+                {onRequestHint && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="hud-request-hint"
+                    aria-label="Request ORI Contextual Hint"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setSystemsMenuOpen(false);
+                      onRequestHint();
+                    }}
+                    className="hud-button h-8 px-2 rounded-sm flex items-center justify-between gap-1 text-xs cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Compass className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                      <span>ORI Hint</span>
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   tabIndex={-1}
@@ -715,6 +865,32 @@ export function GameHUD({
                   </button>
                 )}
 
+                {onToggleMysteryBoard && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="hud-mystery-board-toggle"
+                    aria-label="Open Mystery Board"
+                    title={
+                      mysteryBoard
+                        ? `Mystery Board (${mysteryBoard.stats.recoveredCount}/${mysteryBoard.stats.totalEvidenceCount} Evidence)`
+                        : 'Mystery Board (Y)'
+                    }
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setSystemsMenuOpen(false);
+                      onToggleMysteryBoard();
+                    }}
+                    className="hud-button h-8 px-2 rounded-sm flex items-center justify-between gap-1 text-xs cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <GitBranch className="w-3.5 h-3.5 text-cyan-300" aria-hidden="true" />
+                      <span>Mystery</span>
+                    </span>
+                    <span className="font-mono-hud text-[10px] text-slate-400">[Y]</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   tabIndex={-1}
@@ -756,7 +932,7 @@ export function GameHUD({
             )}
 
             {/* Compact System Status & Signal/Telemetry Strip */}
-            <div className="hud-panel rounded-sm px-2.5 py-1.5 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 max-w-[210px] sm:max-w-[390px] font-mono-hud text-[10px] sm:text-[11px]">
+            <div className="hud-panel empty:hidden rounded-sm px-2.5 py-1.5 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 max-w-[210px] sm:max-w-[390px] font-mono-hud text-[10px] sm:text-[11px]">
               {/* Chapter 2 Signal Bearing / Outpost Room */}
               {!spaceflight?.inSpaceflight &&
                 (story.currentChapterId === 'ch2_silent_outpost' ||
@@ -910,6 +1086,18 @@ export function GameHUD({
         </div>
       </div>
 
+      {/* MOBILE COMPACT COMPASS STRIP (visible < md without colliding with top corners) */}
+      {!anyModalOpen && (
+        <div className="flex md:hidden [@media(max-height:500px)]:hidden fixed top-[108px] left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+          <NavigationCompass
+            hybridNavigation={hybridNavigation ?? null}
+            guidance={navigationGuidance ?? null}
+            onClearGuidance={onClearGuidance}
+            compact
+          />
+        </div>
+      )}
+
       {/* ===================================================================== */}
       {/* TOP-CENTER NON-OVERLAPPING ALERTS, ORI DIALOGUE & MISSION NOTIFICATIONS */}
       {/* ===================================================================== */}
@@ -917,8 +1105,9 @@ export function GameHUD({
         (underground.hazardWarningActive ||
           showOxygenWarning ||
           story.activeDialogue ||
-          story.notification) && (
-          <div className="fixed top-[148px] sm:top-[76px] [@media(max-height:500px)]:top-[70px] left-1/2 -translate-x-1/2 z-25 w-[calc(100vw-20px)] max-w-[366px] sm:max-w-[440px] flex flex-col items-center gap-2 pointer-events-none">
+          story.notification ||
+          showCampaignFeedbackBanner) && (
+          <div className="fixed top-[152px] sm:top-[84px] [@media(max-height:500px)]:top-[70px] left-1/2 -translate-x-1/2 z-25 w-[calc(100vw-20px)] max-w-[366px] sm:max-w-[440px] flex flex-col items-center gap-2 pointer-events-none">
             {underground.hazardWarningActive && (
               <div
                 role="alert"
@@ -963,7 +1152,7 @@ export function GameHUD({
 
             {story.notification && (
               <div
-                key={story.notification.id}
+                key={`story-${story.notification.id}`}
                 role="status"
                 data-testid="mission-notification"
                 className="hud-panel rounded-sm px-3.5 py-2.5 border border-emerald-400/65 w-full flex items-center gap-2.5"
@@ -978,6 +1167,30 @@ export function GameHUD({
                   </span>
                   <span className="font-mono-hud text-[10px] text-slate-300 truncate">
                     {story.notification.subtitle}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {showCampaignFeedbackBanner && recentCampaignFeedback && (
+              <div
+                key={`campaign-${recentCampaignFeedback.id}`}
+                role="status"
+                data-testid="hud-campaign-feedback"
+                className="hud-panel rounded-sm px-3.5 py-2 border border-sky-400/55 w-full flex items-center gap-2.5"
+              >
+                <Compass
+                  className="w-4 h-4 text-sky-300 shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex flex-col">
+                  <span className="font-display text-xs font-bold uppercase tracking-[0.07em] text-sky-200 truncate tabular-nums">
+                    Act {recentCampaignFeedback.actRoman} · Chapter{' '}
+                    {String(recentCampaignFeedback.chapterNumber).padStart(2, '0')} ·{' '}
+                    {recentCampaignFeedback.chapterTitle}
+                  </span>
+                  <span className="font-mono-hud text-[10px] text-slate-300 truncate">
+                    {recentCampaignFeedback.summary}
                   </span>
                 </div>
               </div>
@@ -1157,7 +1370,7 @@ export function GameHUD({
         {actionFeedback && !anyModalOpen && (
           <div className="flex justify-center">
             <div
-              key={actionFeedback.id}
+              key={`action-${actionFeedback.id}`}
               data-testid="hud-action-feedback"
               className={`px-3.5 py-1 rounded-sm font-mono-hud text-xs max-w-[calc(100vw-24px)] text-center leading-tight ${
                 actionFeedback.kind === 'error'
@@ -1404,7 +1617,9 @@ export function GameHUD({
                 {base.buildMode
                   ? 'RMB Place · R Rotate · B Exit Build'
                   : pointerLocked
-                    ? 'LMB Mine · RMB Use/Place · MMB Cursor'
+                    ? isTerrainMode
+                      ? 'LMB Harvest · RMB Use · X Scan · MMB Cursor'
+                      : 'LMB Mine · RMB Use/Place · MMB Cursor'
                     : 'Drag or Middle-Click View to Look'}
               </div>
             </div>

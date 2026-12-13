@@ -20,6 +20,7 @@ interface TouchControlsProps {
   hasTargetBlock: boolean;
   buildMode: boolean;
   canPlacePreview: boolean;
+  isTerrainMode?: boolean;
   interactionPrompt: InteractionPromptHud | null;
   onMove: (right: number, forward: number, sprint: boolean) => void;
   onJump: (held: boolean) => void;
@@ -38,6 +39,7 @@ export function TouchControls({
   hasTargetBlock,
   buildMode,
   canPlacePreview,
+  isTerrainMode = false,
   interactionPrompt,
   onMove,
   onJump,
@@ -307,11 +309,17 @@ export function TouchControls({
         )}
 
         <div className="flex items-center gap-2.5">
-          {/* Mine button OR Rotate button in Build Mode */}
+          {/* Harvest/Mine button OR Rotate button in Build Mode */}
           <button
             type="button"
             tabIndex={-1}
-            aria-label={buildMode ? 'Rotate structure' : 'Mine block'}
+            aria-label={
+              buildMode
+                ? 'Rotate structure'
+                : isTerrainMode
+                  ? 'Harvest resource'
+                  : 'Mine block'
+            }
             data-testid={buildMode ? 'touch-rotate-btn' : 'touch-mine-btn'}
             onPointerDown={handleMineOrRotatePointerDown}
             onPointerUp={(e) => {
@@ -337,42 +345,42 @@ export function TouchControls({
               <Pickaxe className="w-5 h-5" aria-hidden="true" />
             )}
             <span className="font-display text-[9px] font-bold tracking-[0.08em] uppercase leading-none">
-              {buildMode ? 'Rotate' : 'Mine'}
+              {buildMode ? 'Rotate' : isTerrainMode ? 'Harvest' : 'Mine'}
             </span>
           </button>
 
-          {/* Build / Use / Deploy / Equip / Place Structure button */}
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={buildMode ? 'Place selected structure' : `${useLabel} selected item`}
-            data-testid="touch-use-btn"
-            onPointerDown={handleUsePointerDown}
-            onPointerUp={(e) => {
-              e.stopPropagation();
-              setUsePressed(false);
-            }}
-            onPointerCancel={() => setUsePressed(false)}
-            onPointerLeave={() => setUsePressed(false)}
-            className={`w-14 h-14 rounded-full flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
-              usePressed
-                ? 'scale-95 bg-sky-400 text-[#050814] border-2 border-sky-100'
-                : buildMode
-                  ? canPlacePreview
-                    ? 'bg-[#f59e0b]/90 text-[#050814] border-2 border-amber-200'
-                    : 'bg-[#0c1326]/80 text-slate-400 border border-red-400/60'
-                  : useActionKind !== 'none'
-                    ? 'bg-[#0c1326]/85 text-sky-300 border-2 border-sky-400/80'
-                    : 'bg-[#0c1326]/70 text-slate-400 border border-slate-600/50'
-            }`}
-            style={{ boxShadow: '0 6px 18px rgba(2, 5, 16, 0.55)' }}
-          >
-            <UseIcon className="w-5 h-5" aria-hidden="true" />
-            <span className="font-display text-[9px] font-bold tracking-[0.08em] uppercase leading-none">
-              {useLabel}
-            </span>
-          </button>
-        </div>
+            {/* Build / Use / Deploy / Equip / Place Structure button */}
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={buildMode ? 'Place selected structure' : `${useLabel} selected item`}
+              data-testid="touch-use-btn"
+              onPointerDown={handleUsePointerDown}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                setUsePressed(false);
+              }}
+              onPointerCancel={() => setUsePressed(false)}
+              onPointerLeave={() => setUsePressed(false)}
+              className={`w-14 h-14 rounded-full flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
+                usePressed
+                  ? 'scale-95 bg-sky-400 text-[#050814] border-2 border-sky-100'
+                  : buildMode
+                    ? canPlacePreview
+                      ? 'bg-[#f59e0b]/90 text-[#050814] border-2 border-amber-200'
+                      : 'bg-[#0c1326]/80 text-slate-400 border border-red-400/60'
+                    : useActionKind !== 'none'
+                      ? 'bg-[#0c1326]/85 text-sky-300 border-2 border-sky-400/80'
+                      : 'bg-[#0c1326]/70 text-slate-400 border border-slate-600/50'
+              }`}
+              style={{ boxShadow: '0 6px 18px rgba(2, 5, 16, 0.55)' }}
+            >
+              <UseIcon className="w-5 h-5" aria-hidden="true" />
+              <span className="font-display text-[9px] font-bold tracking-[0.08em] uppercase leading-none">
+                {useLabel}
+              </span>
+            </button>
+          </div>
 
         {/* Jump button */}
         <button

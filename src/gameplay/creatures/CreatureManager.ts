@@ -57,6 +57,20 @@ export class CreatureManager {
     return this.creatures.get(id);
   }
 
+  public spawnSpeciesAt(
+    speciesId: SpeciesId,
+    pos: Vec3,
+    initialYaw = 0
+  ): CreatureInstance {
+    const instance = this.spawnSystem.createInstance(speciesId, pos, initialYaw);
+    this.creatures.set(instance.id, instance);
+    return instance;
+  }
+
+  public despawnCreatureById(id: string): boolean {
+    return this.creatures.delete(id);
+  }
+
   public recordSighting(speciesId: SpeciesId): boolean {
     const record = this.state.researchProgress[speciesId];
     let isNew = false;

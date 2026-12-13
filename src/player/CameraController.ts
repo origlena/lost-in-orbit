@@ -1,8 +1,22 @@
 import * as THREE from 'three';
-import { CameraMode, GameState, PlayerState } from '../engine/types';
-import { WorldManager } from '../world/WorldManager';
+import { CameraMode, GameState, PlayerState, Vec3 } from '../engine/types';
+import { AstronautFirstPersonRig } from '../gameplay/character/AstronautFirstPersonRig';
+import { OxygenWarningLevel } from '../gameplay/survival/OxygenSystem';
 import { FirstPersonHandsRig } from './FirstPersonHandsRig';
 import { PLAYER_EYE_HEIGHT } from './VoxelPhysics';
+
+export interface CameraWorldQuery {
+  raycastDistance?: (
+    origin: Vec3,
+    direction: Vec3,
+    maxDistance: number
+  ) => number;
+  raycastTerrainDistance?: (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    maxDistance: number
+  ) => number;
+}
 
 // Pre-allocated scratch vectors to ensure zero GC inside the render loop
 const _anchor = new THREE.Vector3();
@@ -20,6 +34,7 @@ const _rayDir = new THREE.Vector3();
 export class CameraController {
   public readonly camera: THREE.PerspectiveCamera;
   private readonly handsRig: FirstPersonHandsRig;
+  public readonly firstPersonRig: AstronautFirstPersonRig;
   private mode: CameraMode = CameraMode.FIRST_PERSON;
   private menuAngle = 0.42;
   private bobPhase = 0;
@@ -31,6 +46,7 @@ export class CameraController {
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(68, aspect, 0.08, 420);
     this.handsRig = new FirstPersonHandsRig();
+    this.firstPersonRig = new AstronautFirstPersonRig(this.handsRig);
     this.camera.add(this.handsRig.group);
     this.handsRig.setVisible(false);
   }
@@ -43,6 +59,21 @@ export class CameraController {
     this.mode = mode;
   }
 
+  public syncCharacterVisibility(
+    gameState: GameState,
+    setFullBodyVisible: (visible: boolean) => void
+  ): { fullBodyVisible: boolean; firstPersonHandsVisible: boolean } {
+    return this.firstPersonRig.syncCameraVisibility(
+      gameState,
+      this.mode,
+      setFullBodyVisible
+    );
+  }
+
+  public setOxygenWarningState(warning: OxygenWarningLevel): void {
+    this.handsRig.setOxygenWarningState(warning);
+  }
+
   public setFov(fov: number): void {
     const clamped = Math.max(60, Math.min(90, fov));
     if (this.camera.fov !== clamped) {
@@ -52,10 +83,14 @@ export class CameraController {
   }
 
   public triggerInteractionReach(): void {
-    this.handsRig.triggerActionSwing();
+    this.firstPersonRig.triggerInteract();
   }
 
-  public snapToGameplay(player: PlayerState, world: WorldManager): void {
+  public triggerScanPulse(): void {
+    this.firstPersonRig.triggerScan();
+  }
+
+  public snapToGameplay(player: PlayerState, world: CameraWorldQuery): void {
     this.computeGameplayTarget(player, world, _desiredPos, _lookTarget, 0);
     this.currentPos.copy(_desiredPos);
     this.currentLook.copy(_lookTarget);
@@ -74,7 +109,7 @@ export class CameraController {
     dt: number,
     gameState: GameState,
     player: PlayerState,
-    world: WorldManager
+    world: CameraWorldQuery
   ): void {
     const showFpHands =
       gameState === GameState.PLAYING && this.mode === CameraMode.FIRST_PERSON;
@@ -158,7 +193,7 @@ export class CameraController {
 
   private computeGameplayTarget(
     player: PlayerState,
-    world: WorldManager,
+    world: CameraWorldQuery,
     outPos: THREE.Vector3,
     outLook: THREE.Vector3,
     _dt: number
@@ -196,7 +231,7 @@ export class CameraController {
       return;
     }
 
-    // Third-person over-the-shoulder chase camera with voxel pull-in
+    // Third-person over-the-shoulder chase camera with terrain/collider pull-in
     const desiredDistance = 4.6;
     const shoulderOffset = 0.42;
     const rightX = cosYaw * shoulderOffset;
@@ -210,7 +245,11 @@ export class CameraController {
     const rawDist = _rayDir.length();
     _rayDir.divideScalar(rawDist);
 
-    const safeDist = world.raycastTerrainDistance(_anchor, _rayDir, rawDist);
+    const safeDist = world.raycastDistance
+      ? world.raycastDistance(_anchor, _rayDir, rawDist)
+      : world.raycastTerrainDistance
+        ? world.raycastTerrainDistance(_anchor, _rayDir, rawDist)
+        : rawDist;
     outPos.copy(_anchor).addScaledVector(_rayDir, safeDist);
     outLook.copy(_anchor).addScaledVector(_forward, 14);
   }

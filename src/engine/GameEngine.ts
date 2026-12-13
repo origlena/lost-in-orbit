@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import {
+  AnimationController,
+  AssetManager,
+  AssetPipelineDiagnosticsSnapshot,
+  AssetQualityProfile,
+  LoadedModelInstance,
+  visualQualityToAssetProfile,
+} from '../assets';
 import { VOICE_CATALOG } from '../audio/VoiceCatalog';
 import { VoiceManager } from '../audio/VoiceManager';
 import {
@@ -72,28 +80,83 @@ import {
 } from '../gameplay/research/ResearchTypes';
 import {
   createDefaultStoryCodexState,
+  INITIAL_STORY_CODEX_ENTRIES,
+  registerCodexChapterSummary,
   SerializedStoryCodexState,
+  unlockCodexEntry,
 } from '../gameplay/story/StoryCodex';
+import {
+  CampaignDiagnosticsSnapshot,
+  CampaignManager,
+  SerializedCampaign20State,
+} from '../story/campaign';
+import {
+  MysteryBoardManager,
+  type SerializedMysteryBoardState,
+  type AnalysisActionType,
+  type EvidenceRelationType,
+  type InvestigationDiagnosticsSnapshot,
+} from '../story/investigation';
 import { CreatureManager } from '../gameplay/creatures/CreatureManager';
 import { getCreatureDefinition } from '../gameplay/creatures/CreatureRegistry';
-import { createDefaultCreatureState } from '../gameplay/creatures/CreatureTypes';
-import { CreatureRenderer } from '../world/creatures/CreatureRenderer';
+import {
+  createDefaultCreatureState,
+  SerializedCreatureState,
+  SpeciesId,
+} from '../gameplay/creatures/CreatureTypes';
+import {
+  CreatureRenderer,
+  CreatureRendererDiagnostics,
+} from '../world/creatures/CreatureRenderer';
 import { DEFAULT_TERRAIN_CONFIG } from '../world/WorldGenerator';
 import { CameraController } from '../player/CameraController';
+import { AstronautCharacterDiagnostics } from '../gameplay/character/AstronautCharacter';
 import { PlayerController } from '../player/PlayerController';
 import { PLAYER_EYE_HEIGHT } from '../player/VoxelPhysics';
 import { SkyEnvironment } from '../world/SkyEnvironment';
 import { SpaceflightScene } from '../world/SpaceflightScene';
 import { VoxelTargetHit } from '../world/VoxelRaycast';
-import { BLOCK_REGISTRY } from '../world/VoxelTypes';
+import { ResourceNodeHit } from '../world/resources/ResourceNodeManager';
+import { BLOCK_REGISTRY, VoxelBlockType } from '../world/VoxelTypes';
 import { WorldManager } from '../world/WorldManager';
+import { VoxelWorldAdapter } from '../world/legacy/VoxelWorldAdapter';
+import {
+  formatLODCountSummary,
+  formatStreamingSummary,
+  TerrainDebugChunksInfo,
+  TerrainStreamingStats,
+  TerrainWorldRuntime,
+  worldToChunkCoord,
+} from '../world/terrain';
+import { EnvironmentDiagnosticsSnapshot } from '../world/environment/EnvironmentDiagnostics';
+import {
+  DEFAULT_WORLD_RUNTIME_CONFIG,
+  IWorldRuntime,
+  WorldRuntimeConfig,
+  WorldRuntimeManager,
+  WorldRuntimeType,
+} from '../world/runtime';
 import { AudioSystem } from './AudioSystem';
 import { GameLoop } from './GameLoop';
 import { GameStateStore } from './GameStateStore';
 import { InputManager } from './InputManager';
 import { RenderSystem } from './RenderSystem';
 import { SettingsManager } from './SettingsManager';
-import { GameSettings } from './SettingsTypes';
+import { GameSettings, VisualQualityPreset } from './SettingsTypes';
+import {
+  ActiveGuidance,
+  ContextualHintResult,
+  DiscoveryMapSnapshot,
+  GuidanceKind,
+  HintEscalationLevel,
+  LandmarkLayer,
+  MapFilterCategory,
+  NavigationDiagnosticsSnapshot,
+  NavigationManager,
+  NavigationMode,
+  NavigationObjectiveTarget,
+  PlayerMapMarker,
+} from '../navigation';
 import {
   ActionFeedbackHud,
   CameraMode,
@@ -134,15 +197,33 @@ export class GameEngine {
   public navigationState: SerializedNavigationState;
   public waypoints: WaypointSystem;
   public exploration: ExplorationTracker;
+  public readonly navigation: NavigationManager;
   public researchState: SerializedResearchState;
   public researchDatabase: ResearchDatabase;
   public researchScanner: ResearchScanner;
   public storyCodexState: SerializedStoryCodexState;
   public readonly creatureManager: CreatureManager;
+  public readonly campaign: CampaignManager;
+  public readonly mysteryBoard: MysteryBoardManager;
+  public readonly assets: AssetManager;
+  private pendingSavedCampaign20: SerializedCampaign20State | undefined = undefined;
+  private pendingSavedMysteryBoard: SerializedMysteryBoardState | undefined = undefined;
+  private navigationElapsedSec = 0;
 
   private readonly renderSystem: RenderSystem;
-  private readonly sky: SkyEnvironment;
-  private readonly world: WorldManager;
+  private sky: SkyEnvironment | null = null;
+  private legacyVoxelWorld: WorldManager | null = null;
+  private terrainRuntime: TerrainWorldRuntime | null = null;
+  private readonly worldRuntimeManager: WorldRuntimeManager;
+  private readonly worldRuntime: IWorldRuntime;
+  private readonly terrainDebugChunks: boolean;
+  private readonly terrainDebugLOD: boolean;
+  private readonly terrainDebugStreaming: boolean;
+  private readonly assetDebugEnabled: boolean;
+  private readonly qaProbeInstances: Array<{
+    instance: LoadedModelInstance;
+    controller: AnimationController | null;
+  }> = [];
   private readonly creatureRenderer: CreatureRenderer;
   private readonly spaceflightScene: SpaceflightScene;
   private readonly player: PlayerController;
@@ -155,6 +236,7 @@ export class GameEngine {
 
   private readonly unsubscribers: Array<() => void> = [];
   private currentTarget: VoxelTargetHit | null = null;
+  private currentTerrainTarget: ResourceNodeHit | null = null;
   private currentPlacementValidation: BasePlacementValidation | null = null;
   private buildMode = false;
   private selectedStructureId: BaseStructureId = BaseStructureId.BASE_FLOOR;
@@ -192,8 +274,23 @@ export class GameEngine {
     this.flushOnPageLifecycle('pagehide');
   };
 
-  constructor(container: HTMLElement, store: GameStateStore, autoStart = false) {
+  constructor(
+    container: HTMLElement,
+    store: GameStateStore,
+    autoStart = false,
+    options: {
+      legacyVoxel?: boolean;
+      terrainDebugChunks?: boolean;
+      terrainDebugLOD?: boolean;
+      terrainDebugStreaming?: boolean;
+      assetDebug?: boolean;
+    } = {}
+  ) {
     this.store = store;
+    this.terrainDebugChunks = Boolean(options.terrainDebugChunks);
+    this.terrainDebugLOD = Boolean(options.terrainDebugLOD);
+    this.terrainDebugStreaming = Boolean(options.terrainDebugStreaming);
+    this.assetDebugEnabled = Boolean(options.assetDebug);
     this.store.setGameState(GameState.LOADING);
     this.store.setLoading(12, 'Initializing WebGL viewport');
 
@@ -206,6 +303,10 @@ export class GameEngine {
     });
 
     const initialSettings = this.settings.getSettings();
+    this.assets = new AssetManager({
+      qualityProfile: visualQualityToAssetProfile(initialSettings.visualQuality),
+      hardwareMaxAnisotropy: this.renderSystem.getMaxAnisotropy(),
+    });
     this.store.setSettings(initialSettings);
     this.store.setCameraMode(initialSettings.preferredCameraMode);
     this.audio.applySettings(initialSettings);
@@ -213,42 +314,140 @@ export class GameEngine {
     this.voice.setVoiceVolume(initialSettings.voiceVolume);
     this.voice.setSubtitlesEnabled(initialSettings.subtitlesEnabled);
 
-    this.store.setLoading(36, 'Generating planetary atmosphere');
-    this.sky = new SkyEnvironment(
-      this.renderSystem.scene,
-      this.renderSystem.enableShadows
-    );
+    this.store.setLoading(36, 'Sculpting NOVA-7 continuous terrain & atmosphere');
+    const runtimeConfig: WorldRuntimeConfig = options.legacyVoxel
+      ? {
+          activeRuntime: 'voxel',
+          enableTerrainPrototype: false,
+          enableLegacyVoxelFallback: true,
+        }
+      : DEFAULT_WORLD_RUNTIME_CONFIG;
+    this.worldRuntimeManager = new WorldRuntimeManager({
+      config: runtimeConfig,
+    });
+    this.worldRuntimeManager.registerRuntimeFactory('voxel', () => {
+      const world = this.ensureLegacyVoxelWorld();
+      return new VoxelWorldAdapter(world, this.renderSystem.scene);
+    });
+    this.worldRuntimeManager.registerRuntimeFactory('terrain', () => {
+      const tr = new TerrainWorldRuntime(this.renderSystem.scene, {
+        enableShadows: this.renderSystem.enableShadows,
+        debugChunks: this.terrainDebugChunks,
+        debugLOD: this.terrainDebugLOD,
+        debugStreaming: this.terrainDebugStreaming,
+        assetManager: this.assets,
+        qualityProfile: this.assets.getQualityProfile(),
+        hardwareMaxAnisotropy: this.renderSystem.getMaxAnisotropy(),
+      });
+      this.terrainRuntime = tr;
+      return tr;
+    });
+    this.worldRuntime = this.worldRuntimeManager.activateConfiguredRuntime();
+    if (this.worldRuntime.runtimeType === 'voxel') {
+      this.terrainRuntime = null;
+      this.ensureLegacyVoxelWorld();
+    }
+    this.store.setWorldRuntimeType(this.worldRuntime.runtimeType);
+    if (typeof console !== 'undefined') {
+      console.info(
+        `[LostInOrbit] Active world runtime: ${this.worldRuntime.runtimeType}`
+      );
+    }
 
-    this.store.setLoading(64, 'Streaming alien voxel chunks');
-    this.world = new WorldManager(
-      this.renderSystem.scene,
-      this.renderSystem.getMaxAnisotropy(),
-      this.renderSystem.enableShadows
-    );
     this.spaceflightScene = new SpaceflightScene(
       this.renderSystem.scene,
       this.renderSystem.enableShadows
     );
     this.spaceflight = new SpaceflightSystem();
-    this.store.setStreamingTelemetry(
-      this.world.getChunkCount(),
-      0,
-      this.world.streamer.getCenterChunk()
-    );
+    this.syncWorldTelemetrySnapshot(0);
 
     this.store.setLoading(78, 'Calibrating life support, ship & base systems');
     this.survival = new SurvivalCoordinator();
-    this.survival.registerLandingPodSupport(this.world.getLandingPodPosition());
+    this.survival.registerLandingPodSupport(this.getLandingPodPosition());
 
     this.assistance = new AssistanceCoordinator();
     this.navigationState = createDefaultNavigationState();
     this.waypoints = new WaypointSystem(this.navigationState);
     this.exploration = new ExplorationTracker(this.navigationState);
+    this.navigation = new NavigationManager({
+      initialMode: initialSettings.navigationMode,
+      callbacks: {
+        onDiscoveryTransition: (transition) => {
+          if (transition.nextState === 'DISCOVERED') {
+            this.audio.playOriChime('info');
+            this.showFeedback(
+              `Discovered: ${transition.landmark.name}`,
+              'survival'
+            );
+            const lid = transition.landmark.id;
+            this.campaign?.recordEvent({
+              trigger: 'landmark_discovered',
+              landmarkId: lid,
+            });
+            if (lid === 'crystal_fields') {
+              this.campaign?.recordEvent({
+                trigger: 'crystal_fields_discovered',
+                landmarkId: lid,
+              });
+            } else if (lid === 'research_laboratory') {
+              this.campaign?.recordEvent({
+                trigger: 'research_lab_discovered',
+                landmarkId: lid,
+              });
+            } else if (lid === 'frozen_cave_entrance') {
+              this.campaign?.recordEvent({
+                trigger: 'frozen_caves_discovered',
+                landmarkId: lid,
+              });
+            } else if (lid === 'glacial_ridge_north') {
+              this.campaign?.recordEvent({
+                trigger: 'frozen_valley_surveyed',
+                landmarkId: lid,
+              });
+            }
+          } else if (transition.nextState === 'INVESTIGATED') {
+            this.showFeedback(
+              `Investigated: ${transition.landmark.name}`,
+              'survival'
+            );
+          }
+        },
+        onOriObservation: (obs) => {
+          this.assistance.addMessage('ORI', obs.text, 'NAVIGATION', 6);
+        },
+        onGuidanceCleared: (reason) => {
+          if (reason === 'arrived') {
+            this.audio.playOriChime('success');
+            this.showFeedback('Arrived at guidance location.', 'survival');
+          } else if (reason === 'objective_completed') {
+            this.showFeedback('Temporary guidance cleared.', 'survival');
+          }
+        },
+        onStateDirty: (reason) => {
+          this.persistence?.markDirty(reason);
+        },
+      },
+    });
+    this.navigation.attachAssistanceCoordinator(this.assistance);
+    this.navigation.setElevationSampler((wx, wz) => {
+      const sample = this.worldRuntime.getSurfaceAt(wx, wz);
+      if (!sample) return null;
+      return { height: sample.height, biome: sample.biomeId };
+    });
+    // Anchor canonical landmarks to exact runtime coordinates (compatible with Terrain & Legacy Voxel)
+    this.navigation.landmarks.updatePosition('landing_pod', this.getLandingPodPosition());
+    this.navigation.landmarks.updatePosition('damaged_spacecraft', this.getSpacecraftPosition());
+    this.navigation.landmarks.updatePosition('outpost_04', this.getOutpostPosition());
+    this.navigation.signals.updateSourcePosition('sig_outpost_04_relay', this.getOutpostPosition());
+    this.store.setHybridNavigation(this.navigation.getHudState());
     this.researchState = createDefaultResearchState();
     this.researchDatabase = new ResearchDatabase(this.researchState);
     this.researchScanner = new ResearchScanner(this.researchDatabase);
     this.storyCodexState = createDefaultStoryCodexState();
-    this.creatureRenderer = new CreatureRenderer(this.renderSystem.scene);
+    this.creatureRenderer = new CreatureRenderer(
+      this.renderSystem.scene,
+      this.assets
+    );
     this.creatureManager = new CreatureManager(undefined, {
       onSpeciesSighted: (speciesId) => {
         const def = getCreatureDefinition(speciesId);
@@ -288,16 +487,20 @@ export class GameEngine {
           'Colossal subglacial life-form detected in the abyss!',
           'survival'
         );
+        this.campaign?.recordEvent({
+          trigger: 'ancient_encountered',
+          entityId: 'the_ancient',
+        });
       },
     });
     this.store.setCreatureState(this.creatureManager.getState());
 
     this.shipRepair = new ShipRepairSystem(this.survival.safeZones);
     this.shipInteraction = new ShipInteractionManager();
-    const shipPos = this.world.getSpacecraftPosition();
+    const shipPos = this.getSpacecraftPosition();
     this.shipRepair.registerSpacecraftLocation(shipPos);
     this.shipInteraction.setShipAnchor(shipPos);
-    this.world.updateSpacecraftVisualState(this.shipRepair.state.getVisualState());
+    this.updateSpacecraftVisualState(this.shipRepair.state.getVisualState());
 
     this.base = new BaseStructureManager(this.survival.safeZones);
 
@@ -344,8 +547,8 @@ export class GameEngine {
         this.persistence?.markDirty('sector-b-unlocked');
       },
     });
-    this.outpost.setAnchor(this.world.getOutpostPosition());
-    this.world.updateOutpostVisualState(
+    this.outpost.setAnchor(this.getOutpostPosition());
+    this.updateOutpostVisualState(
       this.outpost.getState(),
       this.outpost.getActiveColliders(),
       this.outpost.getProtectionBounds()
@@ -478,7 +681,7 @@ export class GameEngine {
       this.outpost,
       {
         onStateChanged: () => {
-          this.world.updateSpacecraftLaunchPrepState(
+          this.updateSpacecraftLaunchPrepState(
             this.launchPrep.getVisualState()
           );
           this.syncLaunchPrepSnapshot();
@@ -503,7 +706,7 @@ export class GameEngine {
         },
         onPropulsionTested: () => {
           this.audio.playPropulsionTestBurn();
-          this.world.triggerSpacecraftEngineTestPulse();
+          this.triggerSpacecraftEngineTestPulse();
           this.story.recordPropulsionTested();
           if (!this.store.getSnapshot().activeTransmission) {
             this.voice.playDialogue('ch4_propulsion_test_ori');
@@ -545,9 +748,7 @@ export class GameEngine {
         },
       }
     );
-    this.world.updateSpacecraftLaunchPrepState(
-      this.launchPrep.getVisualState()
-    );
+    this.updateSpacecraftLaunchPrepState(this.launchPrep.getVisualState());
 
     this.story = new StoryManager({
       onGrantItems: (items) => {
@@ -573,6 +774,42 @@ export class GameEngine {
         this.startChapter5EarthCommsSequence(),
     });
 
+    this.campaign = new CampaignManager({
+      validCodexIds: new Set(INITIAL_STORY_CODEX_ENTRIES.map((e) => e.id)),
+      validLandmarkIds: new Set(this.navigation.landmarks.getAll().map((l) => l.id)),
+      callbacks: {
+        onCodexUnlock: (codexEntryId, context) => {
+          unlockCodexEntry(this.storyCodexState, codexEntryId, context);
+        },
+        onChapterSummaryReady: (chapter) => {
+          registerCodexChapterSummary(this.storyCodexState, {
+            chapterId: chapter.id,
+            chapterNumber: chapter.number,
+            title: chapter.title,
+            endingSummary: chapter.completionCondition.endingSummary,
+          });
+        },
+        onEvidenceDiscovered: (evidenceId, chapterId) => {
+          this.mysteryBoard?.handleCampaignEvidenceDiscovered(evidenceId, chapterId);
+        },
+        onStateDirty: (reason) => {
+          this.persistence?.markDirty(reason);
+        },
+      },
+    });
+
+    this.mysteryBoard = new MysteryBoardManager({
+      onCodexUnlock: (codexEntryId, context) => {
+        unlockCodexEntry(this.storyCodexState, codexEntryId, context);
+      },
+      onCampaignTrigger: (payload) => {
+        this.campaign.recordEvent(payload);
+      },
+      onStateDirty: (reason) => {
+        this.persistence?.markDirty(reason);
+      },
+    });
+
     this.openingCinematic = new OpeningCinematic(
       this.renderSystem.scene,
       this.audio,
@@ -594,12 +831,15 @@ export class GameEngine {
           nextSettings.mouseSensitivity,
           nextSettings.invertY
         );
+        this.navigation.setMode(nextSettings.navigationMode);
+        this.store.setHybridNavigation(this.navigation.getHudState());
       }),
       this.voice.onSubtitleChange((sub) => {
         this.store.setSubtitle(sub);
       }),
       this.story.onChange((storyHud) => {
         this.store.setStoryState(storyHud);
+        this.syncCampaignFromLegacySystems();
         this.syncObjectivesSnapshot();
         if (
           storyHud.activeDialogue &&
@@ -616,16 +856,12 @@ export class GameEngine {
           );
         }
       }),
-      this.survival.bindWorldEvents(this.world.streamer),
-      this.world.events.onBlockMined((evt) => {
-        this.hasMinedOrCraftedComponents = true;
-        this.story.recordBlockMined(evt.blockType);
-        this.syncObjectivesSnapshot();
-        this.persistence?.markDirty('block-mined');
+      this.campaign.onChange((campaignHud) => {
+        this.store.setCampaignState(campaignHud);
+        this.mysteryBoard.syncFromCampaign(this.campaign);
       }),
-      this.world.events.onBlockPlaced(() => {
-        this.story.recordBlockPlaced();
-        this.persistence?.markDirty('block-placed');
+      this.mysteryBoard.onChange((mysteryHud) => {
+        this.store.setMysteryBoardState(mysteryHud);
       }),
       this.survival.inventory.events.onChanged(() => {
         this.syncInventorySnapshot();
@@ -642,6 +878,7 @@ export class GameEngine {
       this.survival.health.onChange((evt) => {
         if (evt.delta < 0) {
           this.audio.playDamage();
+          this.player?.character.triggerDamageReaction();
           if (evt.source === 'oxygen_depletion') {
             this.showFeedback('Oxygen depleted — losing suit health!', 'error');
           }
@@ -651,7 +888,7 @@ export class GameEngine {
       }),
       this.survival.health.onDeath(() => this.handlePlayerDeath()),
       this.shipRepair.onRepairCompleted((sysId, visualState) => {
-        this.world.updateSpacecraftVisualState(visualState);
+        this.updateSpacecraftVisualState(visualState);
         this.survival.update(0, this.player.state.position);
         this.story.recordShipSystemRepaired(sysId, visualState.repairedCount);
         this.syncShipSnapshot();
@@ -661,7 +898,7 @@ export class GameEngine {
         this.persistence?.markDirty('ship-repaired');
       }),
       this.base.onChange(() => {
-        this.world.syncBaseStructures(
+        this.syncBaseStructuresToWorld(
           this.base.getStructures(),
           this.base.getActiveColliders()
         );
@@ -676,18 +913,39 @@ export class GameEngine {
       })
     );
 
+    if (this.legacyVoxelWorld) {
+      this.unsubscribers.push(
+        this.survival.bindWorldEvents(this.legacyVoxelWorld.streamer),
+        this.legacyVoxelWorld.events.onBlockMined((evt) => {
+          this.hasMinedOrCraftedComponents = true;
+          this.story.recordBlockMined(evt.blockType);
+          this.syncObjectivesSnapshot();
+          this.persistence?.markDirty('block-mined');
+        }),
+        this.legacyVoxelWorld.events.onBlockPlaced(() => {
+          this.story.recordBlockPlaced();
+          this.persistence?.markDirty('block-placed');
+        })
+      );
+    }
+
     this.store.setLoading(88, 'Deploying astronaut rig');
     this.player = new PlayerController(
       this.renderSystem.scene,
-      this.world,
+      this.worldRuntime,
       this.renderSystem.enableShadows
     );
+    void this.player.initializeCharacterVisuals(this.assets).then(() => {
+      if (this.disposed) return;
+      this.syncAstronautVisibility();
+      this.syncAssetDebugHud();
+    });
 
     this.cameraController = new CameraController(this.renderSystem.getAspect());
     this.renderSystem.scene.add(this.cameraController.camera);
     this.cameraController.setMode(this.store.getSnapshot().cameraMode);
     this.cameraController.setFov(initialSettings.fov);
-    this.renderSystem.setVisualQuality(initialSettings.visualQuality);
+    this.applyVisualQualitySettings(initialSettings.visualQuality);
     this.syncAstronautVisibility();
 
     this.persistence = this.createPersistenceCoordinator();
@@ -720,6 +978,7 @@ export class GameEngine {
       onToggleResearch: () => this.toggleResearchDatabase(),
       onToggleCodex: () => this.toggleStoryCodex(),
       onToggleCreatureGuide: () => this.toggleCreatureFieldGuide(),
+      onToggleMysteryBoard: () => this.toggleMysteryBoard(),
       onScan: () => this.performScan(),
       onSkipCinematic: () => this.skipOpeningCinematic(),
       onCinematicInteract: () => this.activateAwakeningPodControls(),
@@ -762,28 +1021,379 @@ export class GameEngine {
             getPlayerYaw: () => number;
             getPlayerPosition: () => Vec3;
             getOutpostAnchor: () => Vec3;
+            getWorldRuntimeType: () => WorldRuntimeType;
             getUndergroundState: () => ReturnType<UndergroundSystem['getState']>;
             getLaunchPrepState: () => ReturnType<LaunchPrepSystem['getState']>;
             getSpaceflightState: () => ReturnType<SpaceflightSystem['getState']>;
             getStoryState: () => ReturnType<StoryManager['getHudState']>;
             prepareChapter5ReadyState: () => void;
             openSpaceflightStation: (stationId: SpaceflightStationId) => void;
+            getTerrainStreamingStats: () => TerrainStreamingStats | null;
+            getTerrainDebugInfo: () => TerrainDebugChunksInfo | null;
+            teleportPlayerForTest: (
+              x: number,
+              z: number,
+              flushStreaming?: boolean
+            ) => Vec3;
+            getAssetDiagnostics: () => AssetPipelineDiagnosticsSnapshot;
+            setAssetQualityProfile: (profile: AssetQualityProfile) => AssetQualityProfile;
+            loadQaProbeAsset: (options?: {
+              url?: string;
+              id?: string;
+              offsetForward?: number;
+              offsetRight?: number;
+              scale?: number;
+              playClip?: string | null;
+            }) => Promise<{
+              id: string;
+              meshCount: number;
+              materialNames: string[];
+              clipNames: string[];
+              activeClip: string | null;
+              boundsSize: Vec3;
+              position: Vec3;
+              isSkinned: boolean;
+              valid: boolean;
+            }>;
+            getQaProbeStates: () => Array<{
+              id: string;
+              crystalLocalY: number;
+              crystalQuatY: number;
+              activeClip: string | null;
+              worldPos: Vec3;
+            }>;
+            disposeQaProbeAssets: () => { disposedCount: number; remainingActiveInstances: number };
+            getAstronautDiagnostics: () => AstronautCharacterDiagnostics;
+            getCreatureDiagnostics: () => CreatureRendererDiagnostics;
+            getCreatureFieldGuideState: () => SerializedCreatureState;
+            spawnCreatureForQa: (
+              speciesId: SpeciesId,
+              pos?: Vec3,
+              yaw?: number
+            ) => Promise<{
+              id: string;
+              speciesId: SpeciesId;
+              position: Vec3;
+              loaded: boolean;
+              activeClip: string | null;
+            }>;
+            despawnCreatureForQa: (id: string) => boolean;
+            aimAtCreatureForQa: (id: string) => boolean;
+            performScanForQa: () => void;
+            getEnvironmentDiagnostics: () => EnvironmentDiagnosticsSnapshot | null;
+            waitForEnvironmentLoads: () => Promise<void>;
+            setCameraYawPitchForQa: (yaw: number, pitch: number) => void;
+            toggleCameraModeForQa: () => string;
+            getNavigationDiagnostics: () => NavigationDiagnosticsSnapshot;
+            setNavigationModeForQa: (mode: NavigationMode) => NavigationMode;
+            requestHintForQa: () => ContextualHintResult | null;
+            requestGuidanceForQa: () => ActiveGuidance | null;
+            clearGuidanceForQa: () => void;
+            getDiscoveryMapForQa: (layer?: LandmarkLayer) => DiscoveryMapSnapshot;
+            getCampaignState: () => ReturnType<CampaignManager['getHudState']>;
+            getCampaignDiagnostics: () => CampaignDiagnosticsSnapshot;
+            getMysteryBoardState: () => ReturnType<MysteryBoardManager['getHudState']>;
+            getMysteryBoardDiagnostics: () => InvestigationDiagnosticsSnapshot;
+            toggleMysteryBoard: () => void;
+            engine: GameEngine;
           };
         }
       ).__LOST_IN_ORBIT_DEBUG__ = {
+        engine: this,
         seekCinematic: (seconds: number) => this.seekCinematicTo(seconds),
         getCameraMode: () => this.cameraController.getMode(),
         getInputMode: () => this.input.getMode(),
         getPlayerYaw: () => this.player.state.yaw,
         getPlayerPosition: () => ({ ...this.player.state.position }),
         getOutpostAnchor: () => this.outpost.getAnchor(),
+        getWorldRuntimeType: () => this.worldRuntime.runtimeType,
         getUndergroundState: () => this.underground.getState(),
         getLaunchPrepState: () => this.launchPrep.getState(),
         getSpaceflightState: () => this.spaceflight.getState(),
         getStoryState: () => this.story.getHudState(),
+        getCampaignState: () => this.campaign.getHudState(),
+        getCampaignDiagnostics: () => this.campaign.getDiagnosticsSnapshot(),
+        getMysteryBoardState: () => this.mysteryBoard.getHudState(),
+        getMysteryBoardDiagnostics: () => this.mysteryBoard.getDiagnosticsSnapshot(),
+        toggleMysteryBoard: () => this.toggleMysteryBoard(),
         prepareChapter5ReadyState: () => this.debugPrepareChapter5ReadyState(),
         openSpaceflightStation: (stationId: SpaceflightStationId) =>
           this.openSpaceflightStation(stationId),
+        getTerrainStreamingStats: () =>
+          this.terrainRuntime?.getStreamingStats() ?? null,
+        getTerrainDebugInfo: () =>
+          this.terrainRuntime?.getDebugChunksInfo() ?? null,
+        teleportPlayerForTest: (
+          x: number,
+          z: number,
+          flushStreaming = false
+        ): Vec3 => {
+          const mgr = this.terrainRuntime?.getChunkManager();
+          if (mgr && flushStreaming) {
+            mgr.ensureNeighborhoodLoaded(x, z);
+            mgr.updateStreaming({ x, y: 6, z }, 0.05, {
+              maxBuildsOverride: 4,
+            });
+          }
+          const surfaceY =
+            this.terrainRuntime?.getSurfaceHeightAt(x, z) ??
+            this.worldRuntime.getSurfaceAt(x, z)?.height ??
+            6;
+          this.player.state.position.x = x;
+          this.player.state.position.y = surfaceY + 0.15;
+          this.player.state.position.z = z;
+          this.player.state.velocity.x = 0;
+          this.player.state.velocity.y = 0;
+          this.player.state.velocity.z = 0;
+          this.player.state.grounded = true;
+          this.syncTerrainDebugHud();
+          return { ...this.player.state.position };
+        },
+        getAssetDiagnostics: () => this.assets.getDiagnosticsSnapshot(),
+        setAssetQualityProfile: (profile: AssetQualityProfile) => {
+          this.assets.setQualityProfile(
+            profile,
+            this.renderSystem.getMaxAnisotropy()
+          );
+          this.terrainRuntime?.setEnvironmentQualityProfile(
+            profile,
+            this.renderSystem.getMaxAnisotropy()
+          );
+          this.syncAssetDebugHud();
+          return this.assets.getQualityProfile();
+        },
+        loadQaProbeAsset: async (opts = {}) => {
+          const id = opts.id ?? 'qa_pipeline_probe';
+          const url = opts.url ?? '/assets/test/pipeline_probe.glb';
+          if (!this.assets.registry.hasModel(id)) {
+            this.assets.registerModel({
+              id,
+              url,
+              category: 'prop',
+              optional: true,
+              version: '1.0.0',
+              castShadow: true,
+              receiveShadow: true,
+              metadata: { author: 'stage-2.0c.1-qa' },
+            });
+          }
+          const inst = await this.assets.loadModel(id, {
+            transform: opts.scale ? { scale: opts.scale } : undefined,
+          });
+          const p = this.player.state.position;
+          const forward = opts.offsetForward ?? 5.5;
+          const right = opts.offsetRight ?? 0;
+          const sinY = Math.sin(this.player.state.yaw);
+          const cosY = Math.cos(this.player.state.yaw);
+          const wx = p.x - sinY * forward + cosY * right;
+          const wz = p.z - cosY * forward - sinY * right;
+          const wy =
+            this.terrainRuntime?.getSurfaceHeightAt(wx, wz) ??
+            this.worldRuntime.getSurfaceAt(wx, wz)?.height ??
+            p.y;
+          inst.scene.position.set(wx, wy, wz);
+          inst.scene.updateMatrixWorld(true);
+          this.renderSystem.scene.add(inst.scene);
+
+          let ctrl: AnimationController | null = null;
+          let activeClip: string | null = null;
+          if (inst.animations.length > 0 && opts.playClip !== null) {
+            ctrl = this.assets.createAnimationController(inst);
+            const clipTarget = opts.playClip ?? inst.animations[0].name;
+            if (ctrl.play(clipTarget, { fadeDuration: 0 })) {
+              activeClip = ctrl.getActiveClipName();
+            }
+          }
+          this.qaProbeInstances.push({ instance: inst, controller: ctrl });
+          this.syncAssetDebugHud();
+
+          const materialNames: string[] = [];
+          let meshCount = 0;
+          inst.scene.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (mesh.isMesh) {
+              meshCount++;
+              const mats = Array.isArray(mesh.material)
+                ? mesh.material
+                : [mesh.material];
+              for (const m of mats) {
+                if (m?.name) materialNames.push(m.name);
+              }
+            }
+          });
+          const size = new THREE.Vector3();
+          inst.bounds.getSize(size);
+          return {
+            id: inst.id,
+            meshCount,
+            materialNames,
+            clipNames: inst.animations.map((c) => c.name),
+            activeClip,
+            boundsSize: { x: size.x, y: size.y, z: size.z },
+            position: { x: wx, y: wy, z: wz },
+            isSkinned: inst.isSkinned,
+            valid: inst.validation.valid,
+          };
+        },
+        getQaProbeStates: () =>
+          this.qaProbeInstances.map(({ instance, controller }) => {
+            const crystal = instance.scene.getObjectByName('AetherCrystal');
+            return {
+              id: instance.id,
+              crystalLocalY: crystal ? crystal.position.y : 0,
+              crystalQuatY: crystal ? crystal.quaternion.y : 0,
+              activeClip: controller?.getActiveClipName() ?? null,
+              worldPos: {
+                x: instance.scene.position.x,
+                y: instance.scene.position.y,
+                z: instance.scene.position.z,
+              },
+            };
+          }),
+        disposeQaProbeAssets: () => {
+          const count = this.qaProbeInstances.length;
+          for (const item of this.qaProbeInstances) {
+            if (item.controller) {
+              this.assets.removeAnimationController(item.controller);
+            }
+            item.instance.dispose();
+          }
+          this.qaProbeInstances.length = 0;
+          this.syncAssetDebugHud();
+          return {
+            disposedCount: count,
+            remainingActiveInstances: this.assets.models.getActiveInstanceCount(),
+          };
+        },
+        getAstronautDiagnostics: () => this.player.character.getDiagnostics(),
+        getCreatureDiagnostics: () => this.creatureRenderer.getDiagnostics(),
+        getCreatureFieldGuideState: () => this.creatureManager.getState(),
+        spawnCreatureForQa: async (
+          speciesId: SpeciesId,
+          pos?: Vec3,
+          yaw = 0
+        ) => {
+          const p = this.player.state.position;
+          const forwardX = -Math.sin(this.player.state.yaw);
+          const forwardZ = -Math.cos(this.player.state.yaw);
+          const tx = pos ? pos.x : p.x + forwardX * 5.2;
+          const tz = pos ? pos.z : p.z + forwardZ * 5.2;
+          const surfaceY =
+            this.terrainRuntime?.getSurfaceHeightAt(tx, tz) ??
+            this.worldRuntime.getSurfaceAt(tx, tz)?.height ??
+            p.y;
+          const def = getCreatureDefinition(speciesId);
+          let ty = pos ? pos.y : surfaceY;
+          if (!pos) {
+            if (speciesId === SpeciesId.THE_ANCIENT) {
+              ty = -26;
+            } else if (def.locomotion === 'FLOATING') {
+              ty = surfaceY + 1.6;
+            } else if (def.locomotion === 'AERIAL') {
+              ty = surfaceY + 6.5;
+            }
+          }
+          const created = this.creatureManager.spawnSpeciesAt(
+            speciesId,
+            { x: tx, y: ty, z: tz },
+            yaw
+          );
+          this.creatureRenderer.update(
+            this.creatureManager.getActiveCreatures(),
+            0.016
+          );
+          await this.creatureRenderer.waitForAllActiveLoads();
+          this.creatureRenderer.update(
+            this.creatureManager.getActiveCreatures(),
+            0.016
+          );
+          const diag = this.creatureRenderer
+            .getVisualInstance(created.id)
+            ?.getDiagnostics();
+          return {
+            id: created.id,
+            speciesId: created.speciesId,
+            position: { ...created.position },
+            loaded: Boolean(diag && !diag.usingFallback),
+            activeClip: diag?.activeClip ?? null,
+          };
+        },
+        despawnCreatureForQa: (id: string) => {
+          const removed = this.creatureManager.despawnCreatureById(id);
+          this.creatureRenderer.update(
+            this.creatureManager.getActiveCreatures(),
+            0.016
+          );
+          return removed;
+        },
+        aimAtCreatureForQa: (id: string) => {
+          const c = this.creatureManager.getCreatureById(id);
+          if (!c) return false;
+          const def = getCreatureDefinition(c.speciesId);
+          const p = this.player.state.position;
+          const eyeY = p.y + PLAYER_EYE_HEIGHT;
+          const dx = c.position.x - p.x;
+          const dy = c.position.y + def.boundingRadius * c.scale * 0.5 - eyeY;
+          const dz = c.position.z - p.z;
+          const horiz = Math.hypot(dx, dz) || 1e-4;
+          this.player.state.yaw = Math.atan2(-dx, -dz);
+          this.player.state.pitch = Math.max(
+            -1.2,
+            Math.min(1.2, Math.atan2(dy, horiz))
+          );
+          this.cameraController.update(
+            0.016,
+            this.store.getSnapshot().gameState,
+            this.player.state,
+            this.worldRuntime
+          );
+          return true;
+        },
+        performScanForQa: () => {
+          this.performScan();
+        },
+        getEnvironmentDiagnostics: () =>
+          this.terrainRuntime
+            ?.getEnvironmentAssetManager()
+            ?.getDiagnostics(this.renderSystem.renderer) ?? null,
+        waitForEnvironmentLoads: async () => {
+          const mgr = this.terrainRuntime?.getEnvironmentAssetManager();
+          if (mgr) {
+            mgr.update(0.016, this.player.state.position);
+            await mgr.waitForPendingLoads();
+            mgr.update(0.016, this.player.state.position);
+          }
+          this.cameraController.update(
+            0.016,
+            this.store.getSnapshot().gameState,
+            this.player.state,
+            this.worldRuntime
+          );
+          this.renderSystem.render(this.cameraController.camera);
+        },
+        setCameraYawPitchForQa: (yaw: number, pitch: number) => {
+          this.player.state.yaw = yaw;
+          this.player.state.pitch = Math.max(-1.2, Math.min(1.2, pitch));
+          this.cameraController.update(
+            0.016,
+            this.store.getSnapshot().gameState,
+            this.player.state,
+            this.worldRuntime
+          );
+        },
+        toggleCameraModeForQa: () => {
+          this.toggleCameraMode();
+          return this.cameraController.getMode();
+        },
+        getNavigationDiagnostics: () =>
+          this.navigation.getDiagnosticsSnapshot(),
+        setNavigationModeForQa: (mode: NavigationMode) =>
+          this.setNavigationMode(mode),
+        requestHintForQa: () => this.requestContextualHint(),
+        requestGuidanceForQa: () => this.requestTemporaryGuidance(),
+        clearGuidanceForQa: () => this.clearGuidance(),
+        getDiscoveryMapForQa: (layer?: LandmarkLayer) =>
+          this.getDiscoveryMapSnapshot(layer),
       };
     }
 
@@ -811,20 +1421,21 @@ export class GameEngine {
     this.syncSpaceflightSnapshot();
     this.syncMapSnapshot();
     this.store.setStoryState(this.story.getHudState());
+    this.store.setCampaignState(this.campaign.getHudState());
     this.syncObjectivesSnapshot();
     this.store.setPlayerTelemetry(
       this.player.state.position,
       this.player.state.grounded
     );
 
-    // Paint initial frame synchronously so the menu viewport is never blank after boot or resize
+    // Paint initial frame synchronously so the viewport is never blank
     this.cameraController.update(
       0.016,
       GameState.MENU,
       this.player.state,
-      this.world
+      this.worldRuntime
     );
-    this.sky.update(0, this.cameraController.camera.position);
+    this.updateSkyEnvironment(0);
     this.renderSystem.render(this.cameraController.camera);
 
     this.loop = new GameLoop(
@@ -838,10 +1449,183 @@ export class GameEngine {
     void this.bootstrapPersistence(autoStart);
   }
 
+  private ensureLegacyVoxelWorld(): WorldManager {
+    if (!this.sky && this.worldRuntimeManager.getActiveRuntime()?.runtimeType !== 'terrain') {
+      this.sky = new SkyEnvironment(
+        this.renderSystem.scene,
+        this.renderSystem.enableShadows
+      );
+    }
+    if (!this.legacyVoxelWorld) {
+      this.legacyVoxelWorld = new WorldManager(
+        this.renderSystem.scene,
+        this.renderSystem.getMaxAnisotropy(),
+        this.renderSystem.enableShadows
+      );
+    }
+    return this.legacyVoxelWorld;
+  }
+
+  private isNonVoxelTerrainActive(): boolean {
+    return this.terrainRuntime !== null && this.worldRuntime.runtimeType === 'terrain';
+  }
+
+  private applyVisualQualitySettings(preset: VisualQualityPreset): void {
+    this.renderSystem.setVisualQuality(preset);
+    const assetProfile = visualQualityToAssetProfile(preset);
+    this.assets.setQualityProfile(
+      assetProfile,
+      this.renderSystem.getMaxAnisotropy()
+    );
+    this.terrainRuntime?.setEnvironmentQualityProfile(
+      assetProfile,
+      this.renderSystem.getMaxAnisotropy()
+    );
+    this.syncAssetDebugHud();
+    const farClip = preset === 'high' ? 420 : preset === 'balanced' ? 320 : 220;
+    if (this.cameraController.camera.far !== farClip) {
+      this.cameraController.camera.far = farClip;
+      this.cameraController.camera.updateProjectionMatrix();
+    }
+    const cryoScale = preset === 'high' ? 1.0 : preset === 'balanced' ? 0.65 : 0.3;
+    this.terrainRuntime?.setCryoParticleScale(cryoScale);
+  }
+
+  private getWorldSeed(): number {
+    if (this.terrainRuntime) return this.terrainRuntime.getSeed();
+    return this.legacyVoxelWorld?.generator.getSeed() ?? DEFAULT_TERRAIN_CONFIG.seed;
+  }
+
+  private getLandingPodPosition(): Vec3 {
+    if (this.terrainRuntime) return this.terrainRuntime.getLandingPodPosition();
+    return this.legacyVoxelWorld?.getLandingPodPosition() ?? { x: 0.5, y: 6.0, z: -7.5 };
+  }
+
+  private getSpacecraftPosition(): Vec3 {
+    if (this.terrainRuntime) return this.terrainRuntime.getSpacecraftPosition();
+    return this.legacyVoxelWorld?.getSpacecraftPosition() ?? { x: 10.5, y: 6.0, z: -17.5 };
+  }
+
+  private getOutpostPosition(): Vec3 {
+    if (this.terrainRuntime) return this.terrainRuntime.getOutpostPosition();
+    return this.legacyVoxelWorld?.getOutpostPosition() ?? { x: 16, y: 7, z: -82 };
+  }
+
+  private updateSpacecraftVisualState(visualState: ReturnType<ShipRepairSystem['state']['getVisualState']>): void {
+    this.terrainRuntime?.updateSpacecraftVisualState(visualState);
+    this.legacyVoxelWorld?.updateSpacecraftVisualState(visualState);
+  }
+
+  private updateSpacecraftLaunchPrepState(launchState: ReturnType<LaunchPrepSystem['getVisualState']>): void {
+    this.terrainRuntime?.updateSpacecraftLaunchPrepState(launchState);
+    this.legacyVoxelWorld?.updateSpacecraftLaunchPrepState(launchState);
+  }
+
+  private triggerSpacecraftEngineTestPulse(): void {
+    this.terrainRuntime?.triggerSpacecraftEngineTestPulse();
+    this.legacyVoxelWorld?.triggerSpacecraftEngineTestPulse();
+  }
+
+  private updateOutpostVisualState(
+    state: ReturnType<OutpostSystem['getState']>,
+    colliders: ReturnType<OutpostSystem['getActiveColliders']>,
+    protectionBounds: ReturnType<OutpostSystem['getProtectionBounds']>
+  ): void {
+    this.terrainRuntime?.updateOutpostVisualState(state, colliders, protectionBounds);
+    this.legacyVoxelWorld?.updateOutpostVisualState(state, colliders, protectionBounds);
+  }
+
+  private updateUndergroundVisualState(
+    state: ReturnType<UndergroundSystem['getState']>,
+    colliders: ReturnType<UndergroundSystem['getActiveColliders']>,
+    minSafeYProvider?: (x: number, z: number) => number,
+    recoveryPositionProvider?: (x: number, z: number) => Vec3
+  ): void {
+    this.terrainRuntime?.updateUndergroundVisualState(
+      state,
+      colliders,
+      minSafeYProvider,
+      recoveryPositionProvider
+    );
+    this.legacyVoxelWorld?.updateUndergroundVisualState(
+      state,
+      colliders,
+      minSafeYProvider,
+      recoveryPositionProvider
+    );
+  }
+
+  private syncBaseStructuresToWorld(
+    structures: ReturnType<BaseStructureManager['getStructures']>,
+    colliders: ReturnType<BaseStructureManager['getActiveColliders']>
+  ): void {
+    this.terrainRuntime?.syncBaseStructures(structures, colliders);
+    this.legacyVoxelWorld?.syncBaseStructures(structures, colliders);
+  }
+
+  private clearTargetAndPreviewVisuals(): void {
+    this.currentTarget = null;
+    this.currentTerrainTarget = null;
+    this.terrainRuntime?.setTargetHighlight(null);
+    this.terrainRuntime?.updatePlacementPreview(null);
+    this.legacyVoxelWorld?.setTargetHighlight(null);
+    this.legacyVoxelWorld?.updatePlacementPreview(null);
+  }
+
+  private isGridCellChunkLoaded(cx: number, cz: number): boolean {
+    if (this.terrainRuntime) {
+      const mgr = this.terrainRuntime.getChunkManager();
+      return mgr ? mgr.isInBounds(cx * 16 + 8, cz * 16 + 8) : true;
+    }
+    return this.legacyVoxelWorld?.streamer.isChunkLoaded(cx, cz) ?? true;
+  }
+
+  private syncWorldTelemetrySnapshot(pendingStreamCount = 0): void {
+    if (this.terrainRuntime) {
+      const mgr = this.terrainRuntime.getChunkManager();
+      const pos = this.player ? this.player.state.position : { x: 0, y: 6, z: 0 };
+      const cc = mgr
+        ? worldToChunkCoord(pos.x, pos.z, mgr.config)
+        : { cx: 0, cz: 0 };
+      this.store.setStreamingTelemetry(
+        mgr?.getChunkCount() ?? 9,
+        pendingStreamCount,
+        { x: cc.cx, z: cc.cz }
+      );
+      return;
+    }
+    if (this.legacyVoxelWorld) {
+      this.store.setStreamingTelemetry(
+        this.legacyVoxelWorld.getChunkCount(),
+        pendingStreamCount,
+        this.legacyVoxelWorld.streamer.getCenterChunk()
+      );
+    }
+  }
+
+  private updateSkyEnvironment(dt: number): void {
+    if (this.terrainRuntime) {
+      this.terrainRuntime.updateAtmosphere(
+        dt,
+        this.cameraController.camera.position
+      );
+      return;
+    }
+    this.sky?.update(dt, this.cameraController.camera.position);
+  }
+
+  private setWorldUndergroundAtmosphere(active: boolean): void {
+    if (this.terrainRuntime) {
+      this.terrainRuntime.setUndergroundAtmosphere(active);
+    } else {
+      this.sky?.setUndergroundAtmosphere(active, this.renderSystem.scene);
+    }
+  }
+
   private createPersistenceCoordinator(): PersistenceCoordinator {
     return new PersistenceCoordinator(
       {
-        getWorldSeed: () => this.world.generator.getSeed(),
+        getWorldSeed: () => this.getWorldSeed(),
         getPlayerPosition: () => ({ ...this.player.state.position }),
         getPlayerOrientation: () => ({
           yaw: this.player.state.yaw,
@@ -860,20 +1644,29 @@ export class GameEngine {
         getEquipmentSnapshot: () => this.survival.equipment.getSnapshot(),
         getHasMinedOrCraftedComponents: () => this.hasMinedOrCraftedComponents,
         getSerializedInventory: () => this.survival.inventory.serialize(),
-        getVoxelModifications: () => this.world.modifications.exportRecords(),
-        getPortableLights: () => this.world.getPortableLightPositions(),
+        getVoxelModifications: () =>
+          this.legacyVoxelWorld?.modifications.exportRecords() ?? [],
+        getPortableLights: () =>
+          this.terrainRuntime?.getPortableLightPositions() ??
+          this.legacyVoxelWorld?.getPortableLightPositions() ??
+          [],
         getRepairedShipSystems: () => this.shipRepair.state.getRepairedSystems(),
         getSerializedBaseStructures: () =>
           this.base.exportSerializedStructures(),
         getSerializedStorageContainers: () =>
           this.base.exportSerializedStorages(),
-        getStoryState: () => this.story.exportState(),
+        getStoryState: () => ({
+          ...this.story.exportState(),
+          campaign20: this.campaign.exportState(),
+          mysteryBoard: this.mysteryBoard.exportState(),
+        }),
         getOutpostState: () => this.outpost.exportState(),
         getUndergroundState: () => this.underground.exportState(),
         getLaunchPrepState: () => this.launchPrep.exportState(),
         getSpaceflightState: () => this.spaceflight.exportState(),
         getAssistanceState: () => this.assistance.getState(),
-        getNavigationState: () => this.navigationState,
+        getNavigationState: () =>
+          this.navigation.writeToSerializedState(this.navigationState),
         getResearchState: () => this.researchState,
         getStoryCodexState: () => this.storyCodexState,
         getCreatureState: () => this.creatureManager.getState(),
@@ -886,6 +1679,7 @@ export class GameEngine {
           this.buildRotationQuarterTurns = 0;
           this.openStorageId = null;
           this.currentTarget = null;
+          this.currentTerrainTarget = null;
           this.currentPlacementValidation = null;
           this.cancelActiveTransmission();
           this.store.setInventoryOpen(false);
@@ -894,6 +1688,7 @@ export class GameEngine {
           this.store.setOriCompanionOpen(false);
           this.store.setResearchDatabaseOpen(false);
           this.store.setStoryCodexOpen(false);
+          this.store.setCreatureGuideOpen(false);
           this.store.setActiveOutpostModal(null);
           this.store.setActiveUndergroundModal(null);
           this.store.setActiveSpaceflightStation(null);
@@ -901,32 +1696,46 @@ export class GameEngine {
           this.store.setTargetBlock(null);
           this.store.setInteractionPrompt(null);
           this.store.clearActionFeedback();
-          this.world.setTargetHighlight(null);
-          this.world.updatePlacementPreview(null);
+          this.clearTargetAndPreviewVisuals();
         },
         reconstructWorld: (seed, modifications, preloadPoints, portableLights) => {
-          this.world.reconstructWorld(
-            seed,
-            modifications,
-            preloadPoints,
-            portableLights
-          );
-          const shipPos = this.world.getSpacecraftPosition();
+          if (this.terrainRuntime) {
+            this.terrainRuntime.reconstructWorld(
+              seed,
+              modifications,
+              preloadPoints,
+              portableLights
+            );
+          } else {
+            this.legacyVoxelWorld?.reconstructWorld(
+              seed,
+              modifications,
+              preloadPoints,
+              portableLights
+            );
+          }
+          const shipPos = this.getSpacecraftPosition();
           this.shipRepair.registerSpacecraftLocation(shipPos);
           this.shipInteraction.setShipAnchor(shipPos);
-          this.outpost.setAnchor(this.world.getOutpostPosition());
+          this.outpost.setAnchor(this.getOutpostPosition());
         },
-        isChunkLoaded: (cx, cz) => this.world.streamer.isChunkLoaded(cx, cz),
-        isSolidAt: (bx, by, bz) => this.world.isSolidAt(bx, by, bz),
-        getSurfaceY: (wx, wz) => this.world.getSurfaceY(wx, wz),
-        getStaticColliders: () => this.world.getStaticColliders(),
+        isChunkLoaded: (cx, cz) => this.isGridCellChunkLoaded(cx, cz),
+        isSolidAt: (bx, by, bz) => this.worldRuntime.isSolidAt(bx, by, bz),
+        getSurfaceY: (wx, wz) =>
+          this.worldRuntime.getSurfaceAt(wx, wz)?.height ??
+          this.legacyVoxelWorld?.getSurfaceY(wx, wz) ??
+          6,
+        getStaticColliders: () => this.worldRuntime.getStaticColliders(),
+        isContinuousTerrain: this.isNonVoxelTerrainActive(),
+        shouldSuppressSurfaceCollision: (x, y, z) =>
+          Boolean(this.terrainRuntime?.shouldSuppressSurfaceCollision(x, y, z)),
         restoreBaseStructures: (structures, storages, isChunkLoaded) => {
           this.base.restoreFromSnapshot(structures, storages, isChunkLoaded);
         },
         restoreShipRepairs: (repairedSystems) => {
           const visualState =
             this.shipRepair.restoreRepairedSystems(repairedSystems);
-          this.world.updateSpacecraftVisualState(visualState);
+          this.updateSpacecraftVisualState(visualState);
         },
         restorePlayerInventory: (inventory) => {
           const ok = this.survival.inventory.deserialize(inventory);
@@ -952,10 +1761,11 @@ export class GameEngine {
             stats.maxOxygen,
             safeEval.inSafeZone
           );
+          this.player?.character.setDeadState(this.survival.health.isDead());
         },
         syncBaseVisualsAndPower: () => {
           this.base.recomputePowerAndSafeZones();
-          this.world.syncBaseStructures(
+          this.syncBaseStructuresToWorld(
             this.base.getStructures(),
             this.base.getActiveColliders()
           );
@@ -968,10 +1778,10 @@ export class GameEngine {
           bodyYaw,
           cameraMode,
         }) => {
-          this.player.restoreState(position, yaw, pitch, bodyYaw, this.world);
+          this.player.restoreState(position, yaw, pitch, bodyYaw, this.worldRuntime);
           this.store.setCameraMode(cameraMode);
           this.cameraController.setMode(cameraMode);
-          this.cameraController.snapToGameplay(this.player.state, this.world);
+          this.cameraController.snapToGameplay(this.player.state, this.worldRuntime);
           this.syncAstronautVisibility();
           this.lastTrackedSavePos = { ...this.player.state.position };
           this.lastStoryMovePos = { ...this.player.state.position };
@@ -979,6 +1789,8 @@ export class GameEngine {
           this.lastStoryPitch = this.player.state.pitch;
         },
         restoreStoryState: (storyState) => {
+          this.pendingSavedCampaign20 = storyState.campaign20;
+          this.pendingSavedMysteryBoard = storyState.mysteryBoard;
           this.story.restoreState(storyState);
         },
         restoreOutpostState: (outpostState) => {
@@ -993,7 +1805,7 @@ export class GameEngine {
         },
         restoreLaunchPrepState: (launchPrepState) => {
           this.launchPrep.restoreState(launchPrepState);
-          this.world.updateSpacecraftLaunchPrepState(
+          this.updateSpacecraftLaunchPrepState(
             this.launchPrep.getVisualState()
           );
         },
@@ -1003,11 +1815,14 @@ export class GameEngine {
         },
         restoreAssistanceState: (state) => {
           this.assistance = new AssistanceCoordinator(state);
+          this.navigation.attachAssistanceCoordinator(this.assistance);
         },
         restoreNavigationState: (state) => {
           this.navigationState = state;
           this.waypoints = new WaypointSystem(this.navigationState);
           this.exploration = new ExplorationTracker(this.navigationState);
+          this.navigation.restoreFromSerializedState(state);
+          this.store.setHybridNavigation(this.navigation.getHudState());
         },
         restoreResearchState: (state) => {
           this.researchState = state;
@@ -1037,16 +1852,29 @@ export class GameEngine {
           this.syncSpaceflightSnapshot();
           this.syncMapSnapshot();
           this.store.setStoryState(this.story.getHudState());
+          this.campaign.restoreState(this.pendingSavedCampaign20, {
+            story: this.story.exportState(),
+            outpost: this.outpost.exportState(),
+            underground: this.underground.exportState(),
+            launchPrep: this.launchPrep.exportState(),
+            spaceflight: this.spaceflight.exportState(),
+            creatures: this.creatureManager.getState(),
+          });
+          this.pendingSavedCampaign20 = undefined;
+          if (this.pendingSavedMysteryBoard) {
+            this.mysteryBoard.restoreState(this.pendingSavedMysteryBoard);
+            this.pendingSavedMysteryBoard = undefined;
+          }
+          this.mysteryBoard.syncFromCampaign(this.campaign, { silent: true });
+          this.store.setMysteryBoardState(this.mysteryBoard.getHudState());
+          this.store.setCampaignState(this.campaign.getHudState());
           this.syncObjectivesSnapshot();
           this.store.setPlayerTelemetry(
             this.player.state.position,
             this.player.state.grounded
           );
-          this.store.setStreamingTelemetry(
-            this.world.getChunkCount(),
-            0,
-            this.world.streamer.getCenterChunk()
-          );
+          this.syncWorldTelemetrySnapshot(0);
+          this.syncTerrainDebugHud();
           this.store.setInteractionPrompt(this.computeInteractionPrompt());
           this.refreshTargetRaycast();
         },
@@ -1054,15 +1882,63 @@ export class GameEngine {
       () =>
         !this.disposed &&
         this.store.getSnapshot().gameState === GameState.PLAYING &&
-        !this.survival.health.isDead()
+        !this.survival.health.isDead(),
+      { isNonVoxelRuntime: this.isNonVoxelTerrainActive() }
     );
+  }
+
+  private syncTerrainDebugHud(): void {
+    const anyDebug =
+      this.terrainDebugChunks ||
+      this.terrainDebugLOD ||
+      this.terrainDebugStreaming;
+    if (!anyDebug || !(this.worldRuntime instanceof TerrainWorldRuntime)) {
+      this.store.setTerrainDebug(null);
+      return;
+    }
+    const info = this.worldRuntime.getDebugChunksInfo();
+    const manager = this.worldRuntime.getChunkManager();
+    if (!info || !manager) {
+      this.store.setTerrainDebug(null);
+      return;
+    }
+    const activeCoord = worldToChunkCoord(
+      this.player.state.position.x,
+      this.player.state.position.z,
+      manager.config
+    );
+    this.store.setTerrainDebug({
+      enabled: info.enabled,
+      chunkCount: info.chunkCount,
+      currentChunkX: activeCoord.cx,
+      currentChunkZ: activeCoord.cz,
+      boundsLabel: `${info.worldBounds.minX}..${info.worldBounds.maxX}m`,
+      debugLOD: info.debugLOD,
+      debugStreaming: info.debugStreaming,
+      lodSummary: info.debugLOD
+        ? formatLODCountSummary(info.streaming)
+        : undefined,
+      streamingSummary: info.debugStreaming
+        ? formatStreamingSummary(info.streaming)
+        : undefined,
+    });
+  }
+
+  private syncAssetDebugHud(): void {
+    if (!this.assetDebugEnabled) {
+      this.store.setAssetDebug(null);
+      return;
+    }
+    this.store.setAssetDebug(this.assets.getDebugHudState(true));
   }
 
   private async bootstrapPersistence(autoStart: boolean): Promise<void> {
     const pState = await this.persistence.initialize();
     if (this.disposed) return;
 
-    this.store.setLoading(100, 'Orbital systems ready');
+    this.syncTerrainDebugHud();
+    this.syncAssetDebugHud();
+    this.store.setLoading(100, 'NOVA-7 systems ready');
 
     if (autoStart) {
       if (pState.hasSave) {
@@ -1111,6 +1987,7 @@ export class GameEngine {
       snap.isResearchDatabaseOpen ||
       snap.isStoryCodexOpen ||
       snap.isCreatureGuideOpen ||
+      snap.isMysteryBoardOpen ||
       snap.activeOutpostModal !== null ||
       snap.activeUndergroundModal !== null ||
       snap.activeSpaceflightStation !== null ||
@@ -1131,6 +2008,7 @@ export class GameEngine {
     this.store.setResearchDatabaseOpen(false);
     this.store.setStoryCodexOpen(false);
     this.store.setCreatureGuideOpen(false);
+    this.store.setMysteryBoardOpen(false);
     this.store.setActiveOutpostModal(null);
     this.store.setActiveUndergroundModal(null);
     this.store.setActiveSpaceflightStation(null);
@@ -1199,11 +2077,92 @@ export class GameEngine {
     }
   }
 
+  public toggleMysteryBoard(): void {
+    if (this.disposed) return;
+    const current = this.store.getSnapshot().isMysteryBoardOpen;
+    if (current) {
+      this.closeAllModals();
+    } else {
+      this.closeAllModals(false);
+      this.audio.playUiClick();
+      this.input.exitPointerLock();
+      this.input.clearInputs();
+      this.mysteryBoard.syncFromCampaign(this.campaign);
+      this.store.setMysteryBoardOpen(true);
+    }
+  }
+
+  public selectMysteryEvidence(evidenceId: string | null): void {
+    if (this.disposed) return;
+    this.mysteryBoard.selectEvidence(evidenceId);
+  }
+
+  public analyzeMysteryEvidence(
+    evidenceId: string,
+    actionType?: AnalysisActionType
+  ): { ok: boolean; reason?: string } {
+    if (this.disposed) return { ok: false, reason: 'Engine unavailable' };
+    const res = this.mysteryBoard.performAnalysis(evidenceId, actionType, this.campaign);
+    if (res.ok) {
+      this.audio.playUiClick();
+    }
+    return res;
+  }
+
+  public connectMysteryEvidence(
+    fromId: string,
+    toId: string,
+    relationType: EvidenceRelationType
+  ): { ok: boolean; reason?: string } {
+    if (this.disposed) return { ok: false, reason: 'Engine unavailable' };
+    const res = this.mysteryBoard.attemptConnection(fromId, toId, relationType, this.campaign);
+    if (res.ok) {
+      this.audio.playUiClick();
+    }
+    return res;
+  }
+
+  public formulateMysteryDeduction(deductionId: string): { ok: boolean; reason?: string } {
+    if (this.disposed) return { ok: false, reason: 'Engine unavailable' };
+    const res = this.mysteryBoard.formulateDeduction(deductionId, this.campaign);
+    if (res.ok) {
+      this.audio.playMissionComplete();
+    }
+    return res;
+  }
+
+  public moveMysteryNode(evidenceId: string, x: number, y: number): void {
+    if (this.disposed) return;
+    this.mysteryBoard.moveNode(evidenceId, x, y);
+  }
+
+  public togglePinMysteryEvidence(evidenceId: string): boolean {
+    if (this.disposed) return false;
+    return this.mysteryBoard.togglePinEvidence(evidenceId);
+  }
+
+  public resetMysteryBoardLayout(): void {
+    if (this.disposed) return;
+    this.mysteryBoard.resetBoardLayout();
+  }
+
+  public completeFrozenValleyTriangulationFromBoard(): { ok: boolean; reason?: string } {
+    if (this.disposed) return { ok: false, reason: 'Engine unavailable' };
+    const res = this.mysteryBoard.completeFrozenValleyStep3Triangulation(this.campaign);
+    if (res.ok) {
+      this.audio.playMissionComplete();
+    }
+    return res;
+  }
+
   public performScan(): void {
     if (this.disposed || this.isAnyModalOpen()) return;
     const pos = this.player.state.position;
     const cam = this.cameraController.camera;
     cam.getWorldDirection(_camForward);
+
+    this.player.character.triggerAction('scanner');
+    this.cameraController.triggerScanPulse();
 
     let candidate: ScanTargetCandidate | null = null;
     const creatureTarget = this.creatureManager.findCreatureUnderCrosshair(
@@ -1219,16 +2178,43 @@ export class GameEngine {
         entityId: creatureTarget.id,
         speciesId: creatureTarget.speciesId,
       };
+    } else if (this.currentTerrainTarget) {
+      candidate = {
+        kind: 'resource_node',
+        coords: this.currentTerrainTarget.node.position,
+        blockType: this.currentTerrainTarget.node.definition.blockType,
+        entityId: this.currentTerrainTarget.node.id,
+      };
     } else if (this.currentTarget) {
       candidate = {
         kind: 'block',
         coords: this.currentTarget.voxelPos,
         blockType: this.currentTarget.blockType,
       };
+    } else if (this.terrainRuntime) {
+      const interactables = this.terrainRuntime.getLandmarkInteractables();
+      let nearestDist = 9.0;
+      for (let i = 0; i < interactables.length; i++) {
+        const lm = interactables[i];
+        const d = Math.hypot(
+          lm.position.x - pos.x,
+          lm.position.y - pos.y,
+          lm.position.z - pos.z
+        );
+        if (d < nearestDist) {
+          nearestDist = d;
+          candidate = {
+            kind: 'landmark',
+            coords: lm.position,
+            entityId: lm.id,
+          };
+        }
+      }
     }
-    const landingPodPos = this.world.getLandingPodPosition();
-    const outpostPos = this.world.getOutpostPosition();
-    const spacecraftPos = this.world.getSpacecraftPosition();
+
+    const landingPodPos = this.getLandingPodPosition();
+    const outpostPos = this.getOutpostPosition();
+    const spacecraftPos = this.getSpacecraftPosition();
 
     const result = this.researchScanner.scan(
       pos,
@@ -1238,13 +2224,66 @@ export class GameEngine {
       spacecraftPos
     );
 
+    const navScan = this.navigation.handleScannerPulse(
+      pos,
+      this.player.state.yaw,
+      this.lastUndergroundAtmosphere,
+      candidate?.entityId
+    );
+    this.store.setHybridNavigation(this.navigation.getHudState());
+
     if (result.ok) {
       if (candidate?.kind === 'creature' && candidate.speciesId) {
         this.creatureManager.recordScan(candidate.speciesId);
         this.store.setCreatureState(this.creatureManager.getState());
+        this.navigation.recordDiscoveryPin({
+          id: `creature_pin_${candidate.speciesId}`,
+          label: result.entry?.title ?? candidate.speciesId,
+          subtitle: 'Cataloged NOVA-7 fauna observation',
+          filterCategory: 'creature_observations',
+          position: { ...candidate.coords },
+          layer: this.lastUndergroundAtmosphere ? 'underground' : 'surface',
+        });
+        this.campaign.recordEvent({
+          trigger: 'creature_species_scanned',
+          entityId: candidate.speciesId,
+        });
+        if (candidate.speciesId === 'echo_stalker') {
+          this.campaign.recordEvent({
+            trigger: 'echo_stalker_observed',
+            entityId: 'echo_stalker',
+          });
+        } else if (candidate.speciesId === 'the_ancient') {
+          this.campaign.recordEvent({
+            trigger: 'ancient_encountered',
+            entityId: 'the_ancient',
+          });
+        }
+      } else if (
+        (candidate?.kind === 'resource_node' || candidate?.kind === 'block') &&
+        result.entry
+      ) {
+        this.navigation.recordDiscoveryPin({
+          id: `res_pin_${Math.round(candidate.coords.x / 12)}_${Math.round(candidate.coords.z / 12)}`,
+          label: result.entry.title,
+          subtitle: 'Scanned survival mineral deposit',
+          filterCategory: 'survival_resources',
+          position: { ...candidate.coords },
+          layer: this.lastUndergroundAtmosphere ? 'underground' : 'surface',
+        });
+        if (candidate.blockType === VoxelBlockType.CRYSTAL_ORE) {
+          this.campaign.recordEvent({
+            trigger: 'crystal_formation_scanned',
+          });
+        }
       }
       this.audio.playOriChime('success');
-      this.showFeedback(result.message, 'survival');
+      this.showFeedback(
+        navScan.signalOutcome.recorded
+          ? `${result.message} • ${navScan.signalOutcome.message}`
+          : result.message,
+        'survival'
+      );
       if (result.newlyDiscovered) {
         this.assistance.addMessage(
           'ORI',
@@ -1254,10 +2293,147 @@ export class GameEngine {
         );
       }
       this.persistence?.markDirty('research-scanned');
+    } else if (navScan.signalOutcome.recorded) {
+      this.campaign.recordEvent({
+        trigger: 'signal_pattern_recorded',
+        landmarkId: navScan.signalOutcome.pattern?.landmarkId,
+      });
+      this.audio.playOriChime('success');
+      this.showFeedback(navScan.signalOutcome.message, 'survival');
+      this.assistance.addMessage(
+        'ORI',
+        navScan.signalOutcome.message,
+        'RESEARCH',
+        8
+      );
+      this.persistence?.markDirty('signal-recorded');
+    } else if (navScan.signalOutcome.reading.detected) {
+      this.audio.playOriChime('info');
+      this.showFeedback(navScan.signalOutcome.message, 'survival');
+    } else if (navScan.landmarkTransitions.length > 0) {
+      for (const transition of navScan.landmarkTransitions) {
+        const lid = transition.landmark.id.toLowerCase();
+        if (lid.includes('cave') || lid.includes('c09') || lid.includes('relay')) {
+          this.mysteryBoard.recordFrozenValleyStep1CavernOrRelay();
+        }
+        if (lid.includes('valley') || lid.includes('escarpment')) {
+          this.mysteryBoard.recordFrozenValleyStep2Escarpment();
+        }
+      }
+      this.audio.playOriChime('success');
+      this.showFeedback(
+        `Landmark investigated: ${navScan.landmarkTransitions[0].landmark.name}`,
+        'survival'
+      );
     } else {
       this.audio.playOriChime('warning');
       this.showFeedback(result.message, 'error');
     }
+  }
+
+  // --- Hybrid Navigation Controls (Stage N1) ---
+
+  public setNavigationMode(mode: NavigationMode): NavigationMode {
+    if (this.disposed) return this.navigation.getMode();
+    this.updateSettings({ navigationMode: mode });
+    const next = this.navigation.setMode(mode);
+    this.store.setHybridNavigation(this.navigation.getHudState());
+    this.showFeedback(`Navigation Mode: ${next.toUpperCase()}`, 'survival');
+    return next;
+  }
+
+  public requestContextualHint(options?: {
+    forceLevel?: HintEscalationLevel;
+    escalate?: boolean;
+  }): ContextualHintResult | null {
+    if (this.disposed) return null;
+    const hint = this.navigation.requestContextualHint(options);
+    if (hint) {
+      this.audio.playOriChime('info');
+      this.store.setHybridNavigation(this.navigation.getHudState());
+      this.showFeedback(`ORI [${hint.levelLabel}]: ${hint.text}`, 'survival');
+    }
+    return hint;
+  }
+
+  public askOriQuestion(query: string): string {
+    if (this.disposed) return 'ORI offline.';
+    const reply = this.navigation.askOriQuestion(query);
+    this.audio.playOriChime('info');
+    return reply;
+  }
+
+  public requestTemporaryGuidance(target?: {
+    targetId: string;
+    targetLabel: string;
+    targetPosition: Vec3;
+    layer: LandmarkLayer;
+    kind?: GuidanceKind;
+    associatedObjectiveId?: string | null;
+  }): ActiveGuidance | null {
+    if (this.disposed) return null;
+    const active = this.navigation.requestTemporaryGuidance(target);
+    this.store.setHybridNavigation(this.navigation.getHudState());
+    if (!active) {
+      const mode = this.navigation.getMode();
+      if (mode === 'immersive') {
+        this.showFeedback(
+          'Temporary guidance is disabled in Immersive Mode. Switch to Hybrid or Assisted in Settings.',
+          'survival'
+        );
+      } else {
+        this.showFeedback('No active target available for guidance.', 'error');
+      }
+      return null;
+    }
+    this.audio.playOriChime('info');
+    this.showFeedback(
+      `Temporary guidance set: ${active.targetLabel} (${active.advisoryText})`,
+      'survival'
+    );
+    return active;
+  }
+
+  public clearGuidance(): void {
+    if (this.disposed) return;
+    this.navigation.clearGuidance();
+    this.store.setHybridNavigation(this.navigation.getHudState());
+  }
+
+  public addPlayerMapMarker(
+    label: string,
+    position: Vec3,
+    layer?: LandmarkLayer
+  ): PlayerMapMarker | null {
+    if (this.disposed) return null;
+    const resolvedLayer =
+      layer ?? (this.lastUndergroundAtmosphere ? 'underground' : 'surface');
+    const marker = this.navigation.addPlayerMarker(label, position, resolvedLayer);
+    if (marker) {
+      this.audio.playUiClick();
+      this.store.setHybridNavigation(this.navigation.getHudState());
+    }
+    return marker;
+  }
+
+  public removePlayerMapMarker(id: string): boolean {
+    if (this.disposed) return false;
+    const removed = this.navigation.removePlayerMarker(id);
+    if (removed) {
+      this.audio.playUiClick();
+      this.store.setHybridNavigation(this.navigation.getHudState());
+    }
+    return removed;
+  }
+
+  public toggleMapFilter(category: MapFilterCategory): void {
+    if (this.disposed) return;
+    this.navigation.toggleMapFilter(category);
+    this.store.setHybridNavigation(this.navigation.getHudState());
+  }
+
+  public getDiscoveryMapSnapshot(layer?: LandmarkLayer): DiscoveryMapSnapshot {
+    return this.navigation.buildMapSnapshot(layer);
   }
 
   public openSettings(): void {
@@ -1286,7 +2462,7 @@ export class GameEngine {
       this.syncAstronautVisibility();
     }
     if (partial.visualQuality) {
-      this.renderSystem.setVisualQuality(updated.visualQuality);
+      this.applyVisualQualitySettings(updated.visualQuality);
     }
     if (partial.fov !== undefined) {
       this.cameraController.setFov(updated.fov);
@@ -1300,7 +2476,7 @@ export class GameEngine {
     const defaults = this.settings.resetDefaults();
     this.store.setCameraMode(defaults.preferredCameraMode);
     this.cameraController.setMode(defaults.preferredCameraMode);
-    this.renderSystem.setVisualQuality(defaults.visualQuality);
+    this.applyVisualQualitySettings(defaults.visualQuality);
     this.cameraController.setFov(defaults.fov);
     this.syncAstronautVisibility();
   }
@@ -1308,11 +2484,19 @@ export class GameEngine {
   private applySpaceflightEnvironmentMode(active: boolean): void {
     this.spaceflightScene.setVisible(active);
     this.spaceflightScene.applySpaceflightState(this.spaceflight.getState());
-    this.world.setSpaceflightMode(
-      active,
-      this.spaceflightScene.getCabinColliders()
-    );
-    this.sky.setSpaceflightAtmosphere(active, this.renderSystem.scene);
+    if (this.terrainRuntime) {
+      this.terrainRuntime.setSpaceflightMode(
+        active,
+        this.spaceflightScene.getCabinColliders()
+      );
+    }
+    if (this.legacyVoxelWorld) {
+      this.legacyVoxelWorld.setSpaceflightMode(
+        active,
+        this.spaceflightScene.getCabinColliders()
+      );
+    }
+    this.sky?.setSpaceflightAtmosphere(active, this.renderSystem.scene);
     this.survival.safeZones.registerZone({
       id: 'spaceflight-command-deck',
       name: 'Aethelgard-IV Command Deck Life Support',
@@ -1332,6 +2516,7 @@ export class GameEngine {
     this.openStorageId = null;
     this.hasMinedOrCraftedComponents = false;
     this.currentTarget = null;
+    this.currentTerrainTarget = null;
     this.currentPlacementValidation = null;
     this.ch2ApproachSpoken = false;
     this.ch2DarkStationSpoken = false;
@@ -1350,50 +2535,57 @@ export class GameEngine {
     this.spaceflight.reset();
     this.applySpaceflightEnvironmentMode(false);
 
-    this.world.reconstructWorld(seed, [], [{ x: 0.5, y: 6, z: 1.5 }], []);
-    const shipPos = this.world.getSpacecraftPosition();
+    if (this.terrainRuntime) {
+      this.terrainRuntime.reconstructWorld(seed, [], [{ x: 0.5, y: 6, z: 1.5 }], []);
+    } else {
+      this.legacyVoxelWorld?.reconstructWorld(
+        seed,
+        [],
+        [{ x: 0.5, y: 6, z: 1.5 }],
+        []
+      );
+    }
+    const podPos = this.getLandingPodPosition();
+    this.survival.registerLandingPodSupport(podPos);
+    const shipPos = this.getSpacecraftPosition();
     this.shipRepair.registerSpacecraftLocation(shipPos);
     this.shipInteraction.setShipAnchor(shipPos);
-    this.outpost.setAnchor(this.world.getOutpostPosition());
+    this.outpost.setAnchor(this.getOutpostPosition());
     this.outpost.reset();
     this.underground.reset();
     this.lastUndergroundAtmosphere = false;
-    this.sky.setUndergroundAtmosphere(false, this.renderSystem.scene);
+    this.setWorldUndergroundAtmosphere(false);
     this.syncOutpostVisualsAndHud();
     this.syncUndergroundVisualsAndHud();
 
     this.shipRepair.reset();
-    this.world.updateSpacecraftVisualState(
-      this.shipRepair.state.getVisualState()
-    );
+    this.updateSpacecraftVisualState(this.shipRepair.state.getVisualState());
     this.base.clear();
     this.launchPrep.reset();
-    this.world.updateSpacecraftLaunchPrepState(
-      this.launchPrep.getVisualState()
-    );
-    this.world.syncBaseStructures([], []);
-    this.world.updatePlacementPreview(null);
-    this.world.setTargetHighlight(null);
+    this.updateSpacecraftLaunchPrepState(this.launchPrep.getVisualState());
+    this.syncBaseStructuresToWorld([], []);
+    this.clearTargetAndPreviewVisuals();
     this.creatureManager.clear();
     this.creatureManager.restoreState(createDefaultCreatureState());
     this.creatureRenderer.update([]);
     this.store.setCreatureState(this.creatureManager.getState());
 
-    this.player.resetToSpawn(this.world);
+    this.player.character.setDeadState(false);
+    this.player.resetToSpawn(this.worldRuntime);
     this.lastTrackedSavePos = { ...this.player.state.position };
     this.lastStoryMovePos = { ...this.player.state.position };
     this.lastStoryYaw = this.player.state.yaw;
     this.lastStoryPitch = this.player.state.pitch;
     this.survival.applyStarterLoadout();
     this.survival.update(0, this.player.state.position);
-    this.world.updateStreaming(
+    this.legacyVoxelWorld?.updateStreaming(
       this.player.state.position.x,
       this.player.state.position.z
     );
     const preferredCam = this.settings.getSettings().preferredCameraMode;
     this.store.setCameraMode(preferredCam);
     this.cameraController.setMode(preferredCam);
-    this.cameraController.snapToGameplay(this.player.state, this.world);
+    this.cameraController.snapToGameplay(this.player.state, this.worldRuntime);
     this.syncAstronautVisibility();
     this.syncInventorySnapshot();
     this.syncSurvivalSnapshot();
@@ -1405,18 +2597,23 @@ export class GameEngine {
     this.syncLaunchPrepSnapshot();
     this.syncSpaceflightSnapshot();
     this.syncMapSnapshot();
+    this.navigation.restoreFromSerializedState(undefined);
+    this.store.setHybridNavigation(this.navigation.getHudState());
     this.store.setStoryState(this.story.getHudState());
+    this.pendingSavedCampaign20 = undefined;
+    this.pendingSavedMysteryBoard = undefined;
+    this.campaign.resetForNewCampaign();
+    this.mysteryBoard.resetForNewGame();
+    this.store.setMysteryBoardState(this.mysteryBoard.getHudState());
+    this.store.setCampaignState(this.campaign.getHudState());
     this.syncObjectivesSnapshot();
     this.refreshTargetRaycast();
     this.store.setPlayerTelemetry(
       this.player.state.position,
       this.player.state.grounded
     );
-    this.store.setStreamingTelemetry(
-      this.world.getChunkCount(),
-      0,
-      this.world.streamer.getCenterChunk()
-    );
+    this.syncWorldTelemetrySnapshot(0);
+    this.syncTerrainDebugHud();
   }
 
   public startGame(playSound = true): void {
@@ -1464,12 +2661,14 @@ export class GameEngine {
 
     const inSpace = this.spaceflight.isInSpaceflight();
     this.applySpaceflightEnvironmentMode(inSpace);
+    const pos = this.player.state.position;
     const isSubglacial =
       !inSpace &&
-      this.underground.isPlayerUnderground(this.player.state.position);
+      (this.underground.isPlayerUnderground(pos) ||
+        Boolean(this.terrainRuntime?.isInsideCaveOrUnderground(pos.x, pos.y, pos.z)));
     this.lastUndergroundAtmosphere = isSubglacial;
     if (!inSpace) {
-      this.sky.setUndergroundAtmosphere(isSubglacial, this.renderSystem.scene);
+      this.setWorldUndergroundAtmosphere(isSubglacial);
     }
     this.store.setGameState(GameState.PLAYING);
     this.audio.unlock();
@@ -1553,8 +2752,7 @@ export class GameEngine {
     this.closeAllModals(false);
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.store.setTargetBlock(null);
     this.store.setInteractionPrompt(null);
 
@@ -1589,7 +2787,7 @@ export class GameEngine {
       0,
       this.cameraController.camera,
       this.player.state.position,
-      this.world.getLandingPodPosition()
+      this.getLandingPodPosition()
     );
     this.store.setCinematicState(hud);
   }
@@ -1622,11 +2820,11 @@ export class GameEngine {
         0,
         0,
         0,
-        this.world
+        this.worldRuntime
       );
       this.lastTrackedSavePos = { ...this.player.state.position };
       this.lastStoryMovePos = { ...this.player.state.position };
-      this.cameraController.snapToGameplay(this.player.state, this.world);
+      this.cameraController.snapToGameplay(this.player.state, this.worldRuntime);
       this.store.setGameState(GameState.PLAYING);
       this.audio.setAmbiencePaused(false);
       this.audio.setAmbienceScene('deep_space');
@@ -1683,7 +2881,7 @@ export class GameEngine {
     const preferredCam = this.settings.getSettings().preferredCameraMode;
     this.store.setCameraMode(preferredCam);
     this.cameraController.setMode(preferredCam);
-    this.cameraController.snapToGameplay(this.player.state, this.world);
+    this.cameraController.snapToGameplay(this.player.state, this.worldRuntime);
     this.store.setGameState(GameState.PLAYING);
     this.audio.setAmbiencePaused(false);
     this.audio.setAmbienceScene('alien_moon');
@@ -1725,8 +2923,7 @@ export class GameEngine {
     this.syncStorageSnapshot();
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.story.setJournalOpen(true);
   }
 
@@ -1763,8 +2960,7 @@ export class GameEngine {
     this.syncStorageSnapshot();
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.syncMapSnapshot();
     this.store.setMapOpen(true);
     this.story.recordPlanetaryMapOpened();
@@ -1790,8 +2986,7 @@ export class GameEngine {
     this.syncStorageSnapshot();
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.syncOutpostVisualsAndHud();
     this.syncLaunchPrepSnapshot();
     this.syncInventorySnapshot();
@@ -1821,8 +3016,7 @@ export class GameEngine {
     this.syncStorageSnapshot();
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.syncUndergroundVisualsAndHud();
     this.syncInventorySnapshot();
     this.store.setActiveUndergroundModal(kind);
@@ -1846,6 +3040,7 @@ export class GameEngine {
     if (this.disposed) return { ok: false, message: 'Engine unavailable' };
     const res = this.outpost.restoreAuxiliaryPower(this.survival.inventory);
     if (res.ok) {
+      this.navigation.markLandmarkState('outpost_04', 'INVESTIGATED');
       this.syncInventorySnapshot();
       this.syncSurvivalSnapshot();
       this.syncOutpostVisualsAndHud();
@@ -1893,6 +3088,7 @@ export class GameEngine {
     if (this.disposed) return { ok: false, message: 'Engine unavailable' };
     const res = this.outpost.repairCommsArray(this.survival.inventory);
     if (res.ok) {
+      this.navigation.markLandmarkState('communication_array', 'INVESTIGATED');
       this.syncInventorySnapshot();
       this.syncOutpostVisualsAndHud();
       this.showFeedback(res.message, 'repair');
@@ -2342,8 +3538,7 @@ export class GameEngine {
     this.input.exitPointerLock();
     this.audio.setAmbiencePaused(true);
     this.voice.pauseDialogue();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.store.setGameState(GameState.PAUSED);
   }
 
@@ -2359,12 +3554,14 @@ export class GameEngine {
     this.input.clearInputs();
     const inSpace = this.spaceflight.isInSpaceflight();
     this.applySpaceflightEnvironmentMode(inSpace);
+    const pos = this.player.state.position;
     const isSubglacial =
       !inSpace &&
-      this.underground.isPlayerUnderground(this.player.state.position);
+      (this.underground.isPlayerUnderground(pos) ||
+        Boolean(this.terrainRuntime?.isInsideCaveOrUnderground(pos.x, pos.y, pos.z)));
     this.lastUndergroundAtmosphere = isSubglacial;
     if (!inSpace) {
-      this.sky.setUndergroundAtmosphere(isSubglacial, this.renderSystem.scene);
+      this.setWorldUndergroundAtmosphere(isSubglacial);
     }
     this.audio.setAmbiencePaused(false);
     this.audio.setAmbienceScene(
@@ -2416,8 +3613,7 @@ export class GameEngine {
     this.syncStorageSnapshot();
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.survival.update(0, this.player.state.position);
     this.syncSurvivalSnapshot();
     this.syncInventorySnapshot();
@@ -2442,15 +3638,15 @@ export class GameEngine {
     this.voice.stopDialogue();
     this.audio.setAmbienceScene('none');
     this.lastUndergroundAtmosphere = false;
-    this.sky.setUndergroundAtmosphere(false, this.renderSystem.scene);
+    this.setWorldUndergroundAtmosphere(false);
     this.buildMode = false;
     this.closeAllModals(false);
     this.input.clearInputs();
     this.input.exitPointerLock();
     this.currentTarget = null;
+    this.currentTerrainTarget = null;
     this.currentPlacementValidation = null;
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.store.setTargetBlock(null);
     this.store.setInteractionPrompt(null);
     this.store.clearActionFeedback();
@@ -2482,20 +3678,19 @@ export class GameEngine {
     this.audio.playConsume();
     this.closeAllModals(false);
     this.input.clearInputs();
-    this.player.resetToSpawn(this.world);
+    this.player.character.setDeadState(false);
+    this.player.resetToSpawn(this.worldRuntime);
     this.lastUndergroundAtmosphere = false;
-    this.sky.setUndergroundAtmosphere(false, this.renderSystem.scene);
+    this.setWorldUndergroundAtmosphere(false);
     this.audio.setAmbienceScene('alien_moon');
     this.survival.recoverPlayerAtPod();
     this.survival.update(0, this.player.state.position);
-    this.world.updateStreaming(
+    this.legacyVoxelWorld?.updateStreaming(
       this.player.state.position.x,
       this.player.state.position.z
     );
-    this.base.syncLoadedChunks((cx, cz) =>
-      this.world.streamer.isChunkLoaded(cx, cz)
-    );
-    this.cameraController.snapToGameplay(this.player.state, this.world);
+    this.base.syncLoadedChunks((cx, cz) => this.isGridCellChunkLoaded(cx, cz));
+    this.cameraController.snapToGameplay(this.player.state, this.worldRuntime);
     this.syncAstronautVisibility();
     this.syncSurvivalSnapshot();
     this.syncInventorySnapshot();
@@ -2516,7 +3711,7 @@ export class GameEngine {
     this.audio.playCameraSwitch();
     this.persistence.markDirty('camera-mode', false);
     if (this.store.getSnapshot().gameState === GameState.PLAYING) {
-      this.cameraController.snapToGameplay(this.player.state, this.world);
+      this.cameraController.snapToGameplay(this.player.state, this.worldRuntime);
       this.refreshTargetRaycast();
     }
   }
@@ -2811,6 +4006,11 @@ export class GameEngine {
       }
       case 'outpost_sealed_panel': {
         this.outpost.inspectSealedPanel();
+        this.campaign.recordEvent({
+          trigger: 'custom_story_flag',
+          storyFlag: 'outpost_sealed_panel_inspected',
+          landmarkId: 'outpost_04',
+        });
         this.audio.playTerminalBeep();
         this.openOutpostModal('sealed_panel');
         return;
@@ -2829,7 +4029,7 @@ export class GameEngine {
 
   public runSuitDiagnostics(): { ok: boolean } {
     if (this.disposed) return { ok: false };
-    const podPos = this.world.getLandingPodPosition();
+    const podPos = this.getLandingPodPosition();
     const p = this.player.state.position;
     const dist = Math.hypot(p.x - podPos.x, p.z - podPos.z);
     if (dist > 11.0) {
@@ -2869,8 +4069,7 @@ export class GameEngine {
     this.syncStorageSnapshot();
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.story.recordSpacecraftInspected();
     this.syncShipSnapshot();
     this.syncLaunchPrepSnapshot();
@@ -3072,8 +4271,7 @@ export class GameEngine {
     this.cancelActiveTransmission();
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.store.setTargetBlock(null);
     this.store.setInteractionPrompt(null);
 
@@ -3423,9 +4621,7 @@ export class GameEngine {
       ShipSystemId.POWER_CORE,
       ShipSystemId.LIFE_SUPPORT,
     ]);
-    this.world.updateSpacecraftVisualState(
-      this.shipRepair.state.getVisualState()
-    );
+    this.updateSpacecraftVisualState(this.shipRepair.state.getVisualState());
 
     // 2. Ensure LOST_NAVIGATION_CORE is in inventory
     if (
@@ -3461,7 +4657,9 @@ export class GameEngine {
 
     // 4. Ensure base power grid has a powered Fuel Cell Station (+10W Solar - 4W Fuel Station = +6W net)
     if ((this.base.getPowerState().activeFuelStationCount ?? 0) < 1) {
-      const surfaceY = this.world.getSurfaceY(4, -6);
+      const surfaceY =
+        Math.round((this.worldRuntime.getSurfaceAt(4, -6)?.height ?? 6) * 100) /
+        100;
       this.base.restoreFromSnapshot(
         [
           {
@@ -3478,7 +4676,7 @@ export class GameEngine {
           },
         ],
         [],
-        (cx, cz) => this.world.streamer.isChunkLoaded(cx, cz)
+        (cx, cz) => this.isGridCellChunkLoaded(cx, cz)
       );
       this.syncBaseSnapshot();
     }
@@ -3504,9 +4702,7 @@ export class GameEngine {
       preLaunchChecklistVerified: true,
       finaleSequenceCompleted: true,
     });
-    this.world.updateSpacecraftLaunchPrepState(
-      this.launchPrep.getVisualState()
-    );
+    this.updateSpacecraftLaunchPrepState(this.launchPrep.getVisualState());
 
     // 6. Advance StoryManager to Chapter 5 Mission 5.1 with Ch 1-4 completed
     const storyState = this.story.exportState();
@@ -3541,13 +4737,13 @@ export class GameEngine {
     this.story.restoreState(storyState);
 
     // 6. Position player next to the spacecraft console
-    const shipPos = this.world.getSpacecraftPosition();
+    const shipPos = this.getSpacecraftPosition();
     this.player.restoreState(
       { x: shipPos.x, y: shipPos.y + 0.2, z: shipPos.z + 3.2 },
       Math.PI,
       0,
       Math.PI,
-      this.world
+      this.worldRuntime
     );
 
     this.syncInventorySnapshot();
@@ -3557,8 +4753,30 @@ export class GameEngine {
     this.syncLaunchPrepSnapshot();
     this.syncSpaceflightSnapshot();
     this.store.setStoryState(this.story.getHudState());
+    this.campaign.restoreState(undefined, {
+      story: this.story.exportState(),
+      outpost: this.outpost.exportState(),
+      underground: this.underground.exportState(),
+      launchPrep: this.launchPrep.exportState(),
+      spaceflight: this.spaceflight.exportState(),
+      creatures: this.creatureManager.getState(),
+    });
+    this.store.setCampaignState(this.campaign.getHudState());
     this.syncObjectivesSnapshot();
     this.store.setInteractionPrompt(this.computeInteractionPrompt());
+  }
+
+  private syncCampaignFromLegacySystems(): void {
+    if (this.disposed || !this.campaign) return;
+    this.campaign.syncFromLegacySystems({
+      story: this.story.exportState(),
+      outpost: this.outpost.exportState(),
+      underground: this.underground.exportState(),
+      launchPrep: this.launchPrep.exportState(),
+      spaceflight: this.spaceflight.exportState(),
+      creatures: this.creatureManager.getState(),
+    });
+    this.store.setCampaignState(this.campaign.getHudState());
   }
 
   // --- Phase 3: Base Construction & Storage ---
@@ -3574,9 +4792,11 @@ export class GameEngine {
     this.audio.playUiClick();
     if (!this.buildMode) {
       this.currentPlacementValidation = null;
-      this.world.updatePlacementPreview(null);
+      this.terrainRuntime?.updatePlacementPreview(null);
+      this.legacyVoxelWorld?.updatePlacementPreview(null);
     } else {
-      this.world.setTargetHighlight(null);
+      this.terrainRuntime?.setTargetHighlight(null);
+      this.legacyVoxelWorld?.setTargetHighlight(null);
     }
     this.refreshTargetRaycast();
     this.syncBaseSnapshot();
@@ -3628,6 +4848,8 @@ export class GameEngine {
       this.createBaseWorldQuery()
     );
     if (res.ok) {
+      this.player.character.triggerAction('build');
+      this.cameraController.triggerInteractionReach();
       this.audio.playStructurePlace();
       this.showFeedback(res.message, 'place');
       this.story.recordBaseStructureBuilt(
@@ -3662,8 +4884,7 @@ export class GameEngine {
     this.openStorageId = containerId;
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.syncInventorySnapshot();
     this.syncStorageSnapshot();
   }
@@ -3795,12 +5016,12 @@ export class GameEngine {
   private handlePlayerDeath(): void {
     if (this.disposed) return;
     this.audio.playDamage();
+    this.player?.character.setDeadState(true);
     this.buildMode = false;
     this.closeAllModals(false);
     this.input.clearInputs();
     this.input.exitPointerLock();
-    this.world.setTargetHighlight(null);
-    this.world.updatePlacementPreview(null);
+    this.clearTargetAndPreviewVisuals();
     this.syncBaseSnapshot();
     this.syncSurvivalSnapshot();
     this.store.setGameState(GameState.DEAD);
@@ -3822,7 +5043,11 @@ export class GameEngine {
     else if (outcome.playSound === 'error') this.audio.playError();
 
     if (outcome.deployedLightPos) {
-      this.world.deployPortableLight(outcome.deployedLightPos);
+      if (this.terrainRuntime) {
+        this.terrainRuntime.deployPortableLight(outcome.deployedLightPos);
+      } else {
+        this.legacyVoxelWorld?.deployPortableLight(outcome.deployedLightPos);
+      }
       this.persistence.markDirty('portable-light');
     }
 
@@ -3836,11 +5061,50 @@ export class GameEngine {
       return;
     }
     this.cameraController.triggerInteractionReach();
+    this.player.character.triggerAction('harvest');
     this.refreshTargetRaycast();
+
+    if (this.terrainRuntime) {
+      const hit = this.currentTerrainTarget;
+      if (!hit) {
+        this.showFeedback(
+          'Aim at a mineral outcrop or crystal cluster within range to harvest',
+          'error'
+        );
+        return;
+      }
+      if (!this.survival.dropResolver.canCollectBlock(hit.node.definition.blockType, this.survival.inventory)) {
+        this.audio.playError();
+        this.showFeedback('Inventory full — cannot collect resource', 'error');
+        return;
+      }
+      const res = this.terrainRuntime.harvestResourceNode(hit.node.id);
+      if (!res || !res.ok) {
+        this.audio.playError();
+        this.showFeedback('Resource deposit is depleted — wait for crystallization', 'error');
+        return;
+      }
+      this.survival.inventory.addItem(res.itemId, res.quantity, true);
+      this.hasMinedOrCraftedComponents = true;
+      this.story.recordBlockMined(res.blockType);
+      this.audio.playMine(res.blockType === VoxelBlockType.CRYSTAL_ORE);
+      this.showFeedback(
+        `Harvested +${res.quantity} ${getItemDefinition(res.itemId).name}`,
+        'mine'
+      );
+      this.recentMiningTimer = 1.8;
+      this.syncInventorySnapshot();
+      this.syncObjectivesSnapshot();
+      this.persistence?.markDirty('resource-harvested');
+      this.refreshTargetRaycast();
+      return;
+    }
+
+    if (!this.legacyVoxelWorld) return;
     const outcome = this.survival.mineTargetedBlock(
       this.currentTarget,
       this.player.state.position,
-      (target, pos) => this.world.mineTarget(target, pos)
+      (target, pos) => this.legacyVoxelWorld!.mineTarget(target, pos)
     );
     this.applyActionOutcome(outcome);
     if (outcome?.ok) {
@@ -3858,12 +5122,66 @@ export class GameEngine {
       return;
     }
     this.cameraController.triggerInteractionReach();
+    this.player.character.triggerInteractAction();
     this.refreshTargetRaycast();
+
+    if (this.terrainRuntime) {
+      const selected = this.survival.inventory.getSelectedSlot();
+      const def = selected.itemId ? getItemDefinition(selected.itemId) : null;
+
+      let syntheticTarget: VoxelTargetHit | null = null;
+      if (def?.deployableLight) {
+        const cam = this.cameraController.camera;
+        cam.getWorldDirection(_camForward);
+        const surfHit = this.terrainRuntime.raycast(cam.position, _camForward, {
+          maxDistance: 7.5,
+          includeProps: false,
+        });
+        const px = surfHit
+          ? surfHit.point.x
+          : this.player.state.position.x + _camForward.x * 2.0;
+        const pz = surfHit
+          ? surfHit.point.z
+          : this.player.state.position.z + _camForward.z * 2.0;
+        const py =
+          this.terrainRuntime.getSurfaceHeightAt(px, pz) ??
+          this.player.state.position.y;
+        syntheticTarget = {
+          voxelPos: { x: Math.floor(px), y: Math.floor(py), z: Math.floor(pz) },
+          chunkCoord: { x: 0, z: 0 },
+          placePos: { x: px - 0.5, y: py, z: pz - 0.5 },
+          placeChunkCoord: { x: 0, z: 0 },
+          normal: { x: 0, y: 1, z: 0 },
+          blockType: VoxelBlockType.REGOLITH,
+          distance: surfHit?.distance ?? 2.0,
+          isProtected: false,
+        };
+      }
+
+      const outcome = this.survival.useOrPlaceSelectedHotbar(
+        syntheticTarget,
+        this.player.state.position,
+        () => ({
+          ok: false,
+          reason: 'Press [B] for Modular Base Construction on NOVA-7 terrain',
+          affectedChunks: [],
+        })
+      );
+      this.applyActionOutcome(outcome);
+      if (outcome.ok) {
+        this.syncSurvivalSnapshot();
+        this.syncInventorySnapshot();
+        this.refreshTargetRaycast();
+      }
+      return;
+    }
+
+    if (!this.legacyVoxelWorld) return;
     const outcome = this.survival.useOrPlaceSelectedHotbar(
       this.currentTarget,
       this.player.state.position,
       (target, blockType, pos) =>
-        this.world.placeBlockAtTarget(target, blockType, pos)
+        this.legacyVoxelWorld!.placeBlockAtTarget(target, blockType, pos)
     );
     this.applyActionOutcome(outcome);
     if (outcome.ok) {
@@ -3873,18 +5191,58 @@ export class GameEngine {
   }
 
   private handlePickBlockAction(): void {
-    if (this.buildMode || this.spaceflight.isInSpaceflight()) return;
+    if (this.buildMode || this.spaceflight.isInSpaceflight()) {
+      return;
+    }
     this.refreshTargetRaycast();
+    if (this.terrainRuntime) {
+      if (!this.currentTerrainTarget) return;
+      const itemId = this.currentTerrainTarget.node.definition.itemId;
+      const def = getItemDefinition(itemId);
+      const slot = this.survival.inventory.selectOrEquipHotbarItem(itemId);
+      if (slot === null) {
+        this.applyActionOutcome({
+          ok: false,
+          kind: 'error',
+          message: `No ${def.name} in inventory`,
+          playSound: 'error',
+        });
+      } else {
+        this.applyActionOutcome({
+          ok: true,
+          kind: 'pick',
+          message: `Selected ${def.name}`,
+          playSound: 'select',
+        });
+      }
+      return;
+    }
     const outcome = this.survival.pickTargetedBlock(this.currentTarget);
     this.applyActionOutcome(outcome);
   }
 
   private createBaseWorldQuery(): BaseWorldQuery {
     return {
-      isChunkLoaded: (cx, cz) => this.world.streamer.isChunkLoaded(cx, cz),
-      isSolidVoxel: (wx, wy, wz) => this.world.isSolidAt(wx, wy, wz),
+      isChunkLoaded: (cx, cz) => this.isGridCellChunkLoaded(cx, cz),
+      isSolidVoxel: (wx, wy, wz) => this.worldRuntime.isSolidAt(wx, wy, wz),
       getProtectedLandmarkColliders: () =>
-        this.world.getProtectedLandmarkColliders(),
+        this.terrainRuntime?.getProtectedLandmarkColliders() ??
+        this.legacyVoxelWorld?.getProtectedLandmarkColliders() ??
+        [],
+      sampleTerrainSurface: this.terrainRuntime
+        ? (wx, wz) => {
+            const s = this.terrainRuntime!.getSurfaceAt(wx, wz);
+            if (!s) {
+              return { inBounds: false, height: null, slopeY: 0 };
+            }
+            return { inBounds: true, height: s.height, slopeY: s.normal.y };
+          }
+        : undefined,
+      isInsideCaveOrUnderground: this.terrainRuntime
+        ? (wx, wy, wz) =>
+            this.terrainRuntime!.isInsideCaveOrUnderground(wx, wy, wz) ||
+            this.terrainRuntime!.shouldSuppressSurfaceCollision(wx, wy, wz)
+        : undefined,
     };
   }
 
@@ -3900,7 +5258,55 @@ export class GameEngine {
     _playerEye.y = this.player.state.position.y + PLAYER_EYE_HEIGHT;
     _playerEye.z = this.player.state.position.z;
 
-    const hit = this.world.raycastTarget(
+    if (this.terrainRuntime) {
+      const hit = this.terrainRuntime.raycast(cam.position, _camForward, {
+        maxDistance: MAX_BASE_PLACEMENT_DISTANCE,
+        includeProps: false,
+      });
+
+      const horizLen = Math.hypot(_camForward.x, _camForward.z) || 1;
+      const dist = Math.max(2.6, Math.max(fp.width, fp.depth) * 0.85 + 1.6);
+      const rawX = hit
+        ? hit.point.x
+        : this.player.state.position.x + (_camForward.x / horizLen) * dist;
+      const rawZ = hit
+        ? hit.point.z
+        : this.player.state.position.z + (_camForward.z / horizLen) * dist;
+
+      const gridX = Math.floor(rawX);
+      const gridZ = Math.floor(rawZ);
+      const ox = gridX - Math.floor(fp.width / 2);
+      const oz = gridZ - Math.floor(fp.depth / 2);
+
+      const centerX = ox + fp.width * 0.5;
+      const centerZ = oz + fp.depth * 0.5;
+      const surfaceH =
+        this.terrainRuntime.getSurfaceHeightAt(centerX, centerZ) ?? 6;
+      let targetY = Math.round(surfaceH * 100) / 100;
+
+      if (this.selectedStructureId !== BaseStructureId.BASE_FLOOR) {
+        const supportFloor = this.base.getStructures().find((s) => {
+          if (s.type !== BaseStructureId.BASE_FLOOR) return false;
+          const fDef = this.base.registry.getById(s.type);
+          const fFp = fDef
+            ? getRotatedFootprint(fDef, s.rotationQuarterTurns)
+            : { width: 2, height: 1, depth: 2 };
+          return (
+            ox < s.origin.x + fFp.width &&
+            ox + fp.width > s.origin.x &&
+            oz < s.origin.z + fFp.depth &&
+            oz + fp.depth > s.origin.z
+          );
+        });
+        if (supportFloor) {
+          targetY = Math.round((supportFloor.origin.y + 0.22) * 100) / 100;
+        }
+      }
+
+      return { x: ox, y: targetY, z: oz };
+    }
+
+    const hit = this.legacyVoxelWorld?.raycastTarget(
       cam.position,
       _camForward,
       _playerEye,
@@ -3909,7 +5315,6 @@ export class GameEngine {
 
     if (hit) {
       let targetY = hit.placePos.y;
-      // If aiming at a tile occupied by a Base Floor, snap non-floor modules cleanly onto its deck
       if (this.selectedStructureId !== BaseStructureId.BASE_FLOOR) {
         const hasFloorAtCell = this.base
           .getStructures()
@@ -3938,7 +5343,7 @@ export class GameEngine {
     const dist = Math.max(2.6, Math.max(fp.width, fp.depth) * 0.85 + 1.6);
     const wx = Math.floor(this.player.state.position.x + fx * dist);
     const wz = Math.floor(this.player.state.position.z + fz * dist);
-    const surfaceY = this.world.getSurfaceY(wx, wz);
+    const surfaceY = this.legacyVoxelWorld?.getSurfaceY(wx, wz) ?? 6;
     return {
       x: wx - Math.floor(fp.width / 2),
       y: surfaceY,
@@ -3953,7 +5358,8 @@ export class GameEngine {
       this.store.getSnapshot().gameState !== GameState.PLAYING
     ) {
       this.currentPlacementValidation = null;
-      this.world.updatePlacementPreview(null);
+      this.terrainRuntime?.updatePlacementPreview(null);
+      this.legacyVoxelWorld?.updatePlacementPreview(null);
       return;
     }
     const origin = this.computePlacementOrigin();
@@ -3966,7 +5372,8 @@ export class GameEngine {
       this.createBaseWorldQuery(),
       this.base.getStructures()
     );
-    this.world.updatePlacementPreview(this.currentPlacementValidation);
+    this.terrainRuntime?.updatePlacementPreview(this.currentPlacementValidation);
+    this.legacyVoxelWorld?.updatePlacementPreview(this.currentPlacementValidation);
   }
 
   private computeInteractionPrompt(): InteractionPromptHud | null {
@@ -3986,7 +5393,7 @@ export class GameEngine {
 
     // Chapter 1 Mission 1: Landing Pod Suit Diagnostics prompt when inside pod perimeter
     if (!this.story.isSuitDiagnosticCompleted()) {
-      const podPos = this.world.getLandingPodPosition();
+      const podPos = this.getLandingPodPosition();
       const podDist = Math.hypot(playerPos.x - podPos.x, playerPos.z - podPos.z);
       if (podDist <= 10.8) {
         return {
@@ -4062,7 +5469,7 @@ export class GameEngine {
   }
 
   private syncOutpostVisualsAndHud(): void {
-    this.world.updateOutpostVisualState(
+    this.updateOutpostVisualState(
       this.outpost.getState(),
       this.outpost.getActiveColliders(),
       this.outpost.getProtectionBounds()
@@ -4077,7 +5484,7 @@ export class GameEngine {
     const pos = this.player
       ? this.player.state.position
       : { x: 0.5, y: 7, z: 1.5 };
-    this.world.updateUndergroundVisualState(
+    this.updateUndergroundVisualState(
       this.underground.getState(),
       this.underground.getActiveColliders(),
       (x, z) => this.underground.getMinSafeY(x, z),
@@ -4094,8 +5501,8 @@ export class GameEngine {
     this.store.setMapTelemetry({
       playerPos: { ...pos },
       playerYaw: yaw,
-      landingPodPos: this.world.getLandingPodPosition(),
-      spacecraftPos: this.world.getSpacecraftPosition(),
+      landingPodPos: this.getLandingPodPosition(),
+      spacecraftPos: this.getSpacecraftPosition(),
       outpostPos: this.outpost.getAnchor(),
       commsArrayPos: this.outpost.getCommsArrayPosition(),
       baseStructures: this.base.getStructures().map((s) => ({
@@ -4233,16 +5640,16 @@ export class GameEngine {
 
   private refreshTargetRaycast(): void {
     if (this.isAnyModalOpen()) {
-      this.currentTarget = null;
-      this.world.setTargetHighlight(null);
-      this.world.updatePlacementPreview(null);
+      this.clearTargetAndPreviewVisuals();
       this.store.setTargetBlock(null);
       return;
     }
 
     if (this.buildMode) {
       this.currentTarget = null;
-      this.world.setTargetHighlight(null);
+      this.currentTerrainTarget = null;
+      this.terrainRuntime?.setTargetHighlight(null);
+      this.legacyVoxelWorld?.setTargetHighlight(null);
       this.store.setTargetBlock(null);
       this.refreshPlacementPreview();
       return;
@@ -4250,16 +5657,44 @@ export class GameEngine {
 
     const cam = this.cameraController.camera;
     cam.getWorldDirection(_camForward);
+
+    if (this.terrainRuntime) {
+      const hit = this.terrainRuntime.raycastInteractTarget(
+        cam.position,
+        _camForward,
+        6.5
+      );
+      this.currentTerrainTarget = hit;
+      this.currentTarget = null;
+      this.terrainRuntime.setTargetHighlight(hit);
+      if (hit) {
+        this.store.setTargetBlock({
+          blockType: hit.node.definition.blockType,
+          name: hit.node.definition.displayName,
+          distance: hit.distance,
+          isProtected: false,
+          coords: hit.node.position,
+        });
+        if (this.store.getSnapshot().gameState === GameState.PLAYING) {
+          this.story.recordObjectInspected();
+        }
+      } else {
+        this.store.setTargetBlock(null);
+      }
+      return;
+    }
+
+    if (!this.legacyVoxelWorld) return;
     _playerEye.x = this.player.state.position.x;
     _playerEye.y = this.player.state.position.y + PLAYER_EYE_HEIGHT;
     _playerEye.z = this.player.state.position.z;
 
-    this.currentTarget = this.world.raycastTarget(
+    this.currentTarget = this.legacyVoxelWorld.raycastTarget(
       cam.position,
       _camForward,
       _playerEye
     );
-    this.world.setTargetHighlight(this.currentTarget);
+    this.legacyVoxelWorld.setTargetHighlight(this.currentTarget);
 
     if (this.currentTarget) {
       const def = BLOCK_REGISTRY[this.currentTarget.blockType];
@@ -4280,27 +5715,24 @@ export class GameEngine {
 
   private syncAstronautVisibility(): void {
     const state = this.store.getSnapshot().gameState;
-    const mode = this.cameraController.getMode();
-    const visible =
-      state === GameState.MENU ||
-      state === GameState.LOADING ||
-      state === GameState.CINEMATIC ||
-      mode === CameraMode.THIRD_PERSON;
-    this.player.character.setVisible(visible);
+    this.cameraController.syncCharacterVisibility(state, (visible) => {
+      this.player.character.setVisible(visible);
+    });
   }
 
   private updateFrame(dt: number): void {
     const state = this.store.getSnapshot().gameState;
 
     if (state === GameState.CINEMATIC) {
-      this.player.updateIdleOnly(dt, this.world);
-      this.world.update(dt);
+      this.player.updateIdleOnly(dt, this.worldRuntime);
+      this.assets.update(dt);
+      this.worldRuntimeManager.update(dt, this.player.state.position);
 
       if (this.spaceflightCinematic.isActive()) {
         const { hud, finished } = this.spaceflightCinematic.update(
           dt,
           this.cameraController.camera,
-          this.world.getSpacecraftPosition(),
+          this.getSpacecraftPosition(),
           () => {
             this.applySpaceflightEnvironmentMode(true);
             this.player.restoreState(
@@ -4308,12 +5740,12 @@ export class GameEngine {
               0,
               0,
               0,
-              this.world
+              this.worldRuntime
             );
           }
         );
         this.spaceflightScene.update(dt);
-        this.sky.update(dt * 0.5, this.cameraController.camera.position);
+        this.updateSkyEnvironment(dt * 0.5);
         this.store.setCinematicState(hud);
         this.renderSystem.render(this.cameraController.camera);
         if (finished) {
@@ -4332,9 +5764,9 @@ export class GameEngine {
         dt,
         this.cameraController.camera,
         this.player.state.position,
-        this.world.getLandingPodPosition()
+        this.getLandingPodPosition()
       );
-      this.sky.update(dt * 0.5, this.cameraController.camera.position);
+      this.updateSkyEnvironment(dt * 0.5);
       this.store.setCinematicState(hud);
       this.renderSystem.render(this.cameraController.camera);
       if (finished) {
@@ -4355,7 +5787,7 @@ export class GameEngine {
           this.player.state.position
         );
         if (elevatorDeltaY !== 0) {
-          this.world.updateUndergroundVisualState(
+          this.updateUndergroundVisualState(
             this.underground.getState(),
             this.underground.getActiveColliders(),
             (x, z) => this.underground.getMinSafeY(x, z),
@@ -4374,21 +5806,24 @@ export class GameEngine {
         }
       }
 
-      this.player.update(dt, inputSnap, this.world, this.audio);
+      this.terrainRuntime?.beginPhysicsCriticalSection();
+      try {
+        this.player.update(dt, inputSnap, this.worldRuntime, this.audio);
+      } finally {
+        this.terrainRuntime?.endPhysicsCriticalSection();
+      }
 
       if (inSpace) {
         this.spaceflight.update(dt);
         this.spaceflightScene.update(dt);
       } else {
-        const isSubglacial = this.underground.isPlayerUnderground(
-          this.player.state.position
-        );
+        const pos = this.player.state.position;
+        const isSubglacial =
+          this.underground.isPlayerUnderground(pos) ||
+          Boolean(this.terrainRuntime?.isInsideCaveOrUnderground(pos.x, pos.y, pos.z));
         if (isSubglacial !== this.lastUndergroundAtmosphere) {
           this.lastUndergroundAtmosphere = isSubglacial;
-          this.sky.setUndergroundAtmosphere(
-            isSubglacial,
-            this.renderSystem.scene
-          );
+          this.setWorldUndergroundAtmosphere(isSubglacial);
           this.audio.setAmbienceScene(
             isSubglacial ? 'underground_ice' : 'alien_moon'
           );
@@ -4411,6 +5846,14 @@ export class GameEngine {
       // Subtle low-oxygen audio warning pulse outside safe zones
       const safeState = this.survival.getLastSafeZoneState();
       const warning = this.survival.oxygen.getWarningLevel();
+      const maxHp = Math.max(1, this.survival.health.getMaxHealth());
+      const hpRatio = this.survival.health.getCurrentHealth() / maxHp;
+      this.player.character.setSurvivalStatus({
+        healthRatio: hpRatio,
+        oxygenWarning: warning,
+        isDead: this.survival.health.isDead(),
+      });
+      this.cameraController.setOxygenWarningState(warning);
       if (
         !modalOpen &&
         (warning === 'critical' || warning === 'depleted') &&
@@ -4425,22 +5868,30 @@ export class GameEngine {
         this.warningBeepTimer = 0;
       }
 
-      // Stream terrain chunks dynamically around player (budgeted per frame)
-      const pendingStreamCount = inSpace
-        ? 0
-        : this.world.updateStreaming(
-            this.player.state.position.x,
-            this.player.state.position.z
-          );
+      // Stream terrain chunks dynamically around player when running legacy voxel mode
+      const pendingStreamCount =
+        !inSpace && this.legacyVoxelWorld
+          ? this.legacyVoxelWorld.updateStreaming(
+              this.player.state.position.x,
+              this.player.state.position.z
+            )
+          : 0;
 
-      // Keep placed base structures synced with chunk streaming visibility
+      // Keep placed base structures synced with chunk visibility
       if (!inSpace) {
         this.base.syncLoadedChunks((cx, cz) =>
-          this.world.streamer.isChunkLoaded(cx, cz)
+          this.isGridCellChunkLoaded(cx, cz)
         );
       }
 
-      this.world.update(dt);
+      if (this.terrainRuntime) {
+        this.cameraController.camera.getWorldDirection(_camForward);
+        this.terrainRuntime.setStreamingCameraForward(
+          _camForward.x,
+          _camForward.z
+        );
+      }
+      this.worldRuntimeManager.update(dt, this.player.state.position);
       if (this.recentMiningTimer > 0) {
         this.recentMiningTimer = Math.max(0, this.recentMiningTimer - dt);
       }
@@ -4449,25 +5900,41 @@ export class GameEngine {
           this.player.state.velocity.x,
           this.player.state.velocity.z
         );
-        const hasBeaconLight = this.world.getPortableLightPositions().length > 0;
+        const lights =
+          this.terrainRuntime?.getPortableLightPositions() ??
+          this.legacyVoxelWorld?.getPortableLightPositions() ??
+          [];
+        const hasBeaconLight = lights.length > 0;
         this.creatureManager.update(
           dt,
           this.player.state.position,
           playerSpeed,
           this.recentMiningTimer > 0,
           hasBeaconLight,
-          this.world.generator.getSeed(),
-          (wx, wz) => this.world.getSurfaceY(wx, wz)
+          this.getWorldSeed(),
+          (wx, wz) =>
+            this.worldRuntime.getSurfaceAt(wx, wz)?.height ??
+            this.legacyVoxelWorld?.getSurfaceY(wx, wz) ??
+            6
         );
         this.creatureRenderer.group.visible = true;
-        this.creatureRenderer.update(this.creatureManager.getActiveCreatures());
+        this.creatureRenderer.update(
+          this.creatureManager.getActiveCreatures(),
+          dt
+        );
       } else if (inSpace) {
         this.creatureRenderer.group.visible = false;
       }
-      this.cameraController.update(dt, state, this.player.state, this.world);
-      this.sky.update(dt, this.cameraController.camera.position);
+      this.assets.update(dt);
+      this.cameraController.update(
+        dt,
+        state,
+        this.player.state,
+        this.worldRuntime
+      );
+      this.updateSkyEnvironment(dt);
 
-      // Single DDA voxel target raycast OR Build Mode placement preview per frame
+      // Single target raycast OR Build Mode placement preview per frame
       this.refreshTargetRaycast();
 
       if (this.feedbackTimer > 0) {
@@ -4483,11 +5950,9 @@ export class GameEngine {
         this.hudSyncTimer = 0;
         const pos = this.player.state.position;
         this.store.setPlayerTelemetry(pos, this.player.state.grounded);
-        this.store.setStreamingTelemetry(
-          this.world.getChunkCount(),
-          pendingStreamCount,
-          this.world.streamer.getCenterChunk()
-        );
+        this.syncWorldTelemetrySnapshot(pendingStreamCount);
+        this.syncTerrainDebugHud();
+        this.syncAssetDebugHud();
         this.syncSurvivalSnapshot();
         this.syncShipSnapshot();
         this.syncBaseSnapshot();
@@ -4500,7 +5965,8 @@ export class GameEngine {
         this.store.setOutpostState(this.outpost.getHudSnapshot(pos));
         this.syncMapSnapshot();
 
-        // Update exploration tracking and navigation guidance
+        // Update legacy exploration state + authoritative Stage N1 Hybrid NavigationManager
+        this.navigationElapsedSec += 0.1;
         const isUnderground = this.lastUndergroundAtmosphere;
         const newDiscovery = this.exploration.recordPosition(pos, isUnderground);
         if (newDiscovery) {
@@ -4508,63 +5974,111 @@ export class GameEngine {
           this.persistence?.markDirty('exploration-discovery');
         }
 
-        const activeWaypoint = this.waypoints.getActiveWaypoint();
-        let compassWaypoint = activeWaypoint;
-        if (!activeWaypoint || activeWaypoint.id === 'landing_pod_wp') {
-          const storyHud = this.story.getHudState();
-          const missionId = storyHud.activeMission?.id;
-          if (!this.story.isSuitDiagnosticCompleted()) {
-            compassWaypoint = {
-              id: 'mission_pod',
-              name: 'Landing Pod',
-              position: this.world.getLandingPodPosition(),
-              layer: 'surface',
-              isCustom: false,
-            };
-          } else if (
-            storyHud.currentChapterId === 'ch2_silent_outpost'
-          ) {
-            compassWaypoint = {
-              id: 'mission_outpost',
-              name: 'Outpost-04',
-              position: this.world.getOutpostPosition(),
-              layer: 'surface',
-              isCustom: false,
-            };
-          } else if (
-            storyHud.currentChapterId === 'ch3_beneath_the_ice'
-          ) {
-            const outpostPos = this.world.getOutpostPosition();
-            compassWaypoint = {
-              id: 'mission_sector_b',
-              name: isUnderground ? 'Sub-Glacial Lab' : 'Sector-B Entry',
-              position: isUnderground
-                ? { x: outpostPos.x, y: -18, z: outpostPos.z - 14 }
-                : outpostPos,
-              layer: isUnderground ? 'underground' : 'surface',
-              isCustom: false,
-            };
-          } else if (
-            missionId === 'ch1_m4_shelter' ||
-            storyHud.currentChapterId === 'ch4_last_hope' ||
-            storyHud.currentChapterId === 'ch1_alone_on_nova7'
-          ) {
-            compassWaypoint = {
-              id: 'mission_ship',
-              name: 'Aethelgard-IV',
-              position: this.world.getSpacecraftPosition(),
-              layer: 'surface',
-              isCustom: false,
-            };
-          }
+        const storyHudForNav = this.story.getHudState();
+        const activeMission = storyHudForNav.activeMission;
+        let objectiveTarget: NavigationObjectiveTarget | null = null;
+        if (!this.story.isSuitDiagnosticCompleted()) {
+          objectiveTarget = {
+            id: 'landing_pod',
+            label: 'Landing Pod',
+            position: this.getLandingPodPosition(),
+            layer: 'surface',
+            objectiveId: activeMission?.id ?? 'suit_diagnostic',
+          };
+        } else if (storyHudForNav.currentChapterId === 'ch2_silent_outpost') {
+          const outpostState = this.outpost.getState();
+          objectiveTarget = outpostState.auxiliaryPowerRestored && !outpostState.commsArrayRepaired
+            ? {
+                id: 'communication_array',
+                label: 'Communication Array',
+                position: this.outpost.getCommsArrayPosition(),
+                layer: 'surface',
+                objectiveId: activeMission?.id ?? 'ch2_comms',
+              }
+            : {
+                id: 'outpost_04',
+                label: 'Outpost-04',
+                position: this.getOutpostPosition(),
+                layer: 'surface',
+                objectiveId: activeMission?.id ?? 'ch2_outpost',
+              };
+        } else if (storyHudForNav.currentChapterId === 'ch3_beneath_the_ice') {
+          const outpostPos = this.getOutpostPosition();
+          objectiveTarget = isUnderground
+            ? {
+                id: 'subglacial_monitoring_chamber',
+                label: 'Deep Monitoring Chamber',
+                position: { x: 9.75, y: -18, z: -153 },
+                layer: 'underground',
+                objectiveId: activeMission?.id ?? 'ch3_subglacial',
+              }
+            : {
+                id: 'subglacial_sector_b',
+                label: 'Sector-B Entry (Outpost-04)',
+                position: outpostPos,
+                layer: 'surface',
+                objectiveId: activeMission?.id ?? 'ch3_entry',
+              };
+        } else if (
+          activeMission?.id === 'ch1_m4_shelter' ||
+          storyHudForNav.currentChapterId === 'ch4_last_hope' ||
+          storyHudForNav.currentChapterId === 'ch1_alone_on_nova7'
+        ) {
+          objectiveTarget = {
+            id: 'damaged_spacecraft',
+            label: 'Aethelgard-IV',
+            position: this.getSpacecraftPosition(),
+            layer: 'surface',
+            objectiveId: activeMission?.id ?? 'ch1_ship',
+          };
         }
-        const guidance = computeNavigationGuidance(
-          pos,
-          this.player.state.yaw,
-          compassWaypoint,
-          isUnderground
-        );
-        this.store.setNavigationGuidance(guidance);
+
+        const outpostStateForNav = this.outpost.getState();
+        const hybridNavState = this.navigation.update({
+          dt: 0.1,
+          elapsedTimeSec: this.navigationElapsedSec,
+          playerPos: pos,
+          playerYaw: this.player.state.yaw,
+          isUnderground,
+          chapterId: storyHudForNav.currentChapterId,
+          chapterTitle: storyHudForNav.currentChapterTitle,
+          activeObjectiveId: activeMission?.id ?? null,
+          activeObjectiveTitle: activeMission?.title ?? null,
+          oxygenPercent: this.survival.oxygen.getOxygenPercent(),
+          healthPercent: this.survival.health.getHealthPercent(),
+          inSafeZone: safeState.inSafeZone,
+          suitDiagnosticCompleted: this.story.isSuitDiagnosticCompleted(),
+          outpostPowerRestored: outpostStateForNav.auxiliaryPowerRestored,
+          commsRepaired: outpostStateForNav.commsArrayRepaired,
+          objectiveTarget,
+          campaignContext: {
+            ...this.campaign.buildOriCampaignContext(),
+            investigation: this.mysteryBoard.buildOriInvestigationSummary(),
+          },
+        });
+        this.store.setHybridNavigation(hybridNavState);
+
+        // Bridge legacy navigationGuidance strictly from active hybrid guidance (null in normal Hybrid/Immersive exploration)
+        const activeHybridGuidance = hybridNavState.activeGuidance;
+        if (activeHybridGuidance) {
+          const legacyBridgeWp = {
+            id: activeHybridGuidance.targetId,
+            name: activeHybridGuidance.targetLabel,
+            position: activeHybridGuidance.safeDetourPosition ?? activeHybridGuidance.targetPosition,
+            layer: activeHybridGuidance.layer,
+            isCustom: activeHybridGuidance.isTemporary,
+          };
+          this.store.setNavigationGuidance(
+            computeNavigationGuidance(
+              pos,
+              this.player.state.yaw,
+              legacyBridgeWp,
+              isUnderground
+            )
+          );
+        } else {
+          this.store.setNavigationGuidance(null);
+        }
 
         if (!modalOpen && !inSpace) {
           const isSubglacial = this.lastUndergroundAtmosphere;
@@ -4657,13 +6171,19 @@ export class GameEngine {
     } else if (state === GameState.LOADING) {
       return;
     } else if (state === GameState.MENU) {
-      this.player.updateIdleOnly(dt, this.world);
-      this.world.update(dt);
-      this.cameraController.update(dt, state, this.player.state, this.world);
-      this.sky.update(dt, this.cameraController.camera.position);
+      this.player.updateIdleOnly(dt, this.worldRuntime);
+      this.assets.update(dt);
+      this.worldRuntimeManager.update(dt, this.player.state.position);
+      this.cameraController.update(
+        dt,
+        state,
+        this.player.state,
+        this.worldRuntime
+      );
+      this.updateSkyEnvironment(dt);
     } else if (state === GameState.PAUSED || state === GameState.DEAD) {
       // Freeze all survival timers, physics, and world animations when paused or dead
-      this.sky.update(0, this.cameraController.camera.position);
+      this.updateSkyEnvironment(0);
     }
 
     this.renderSystem.render(this.cameraController.camera);
@@ -4694,10 +6214,24 @@ export class GameEngine {
     this.renderSystem.scene.remove(this.cameraController.camera);
     this.cameraController.dispose();
     this.player.dispose(this.renderSystem.scene);
+    for (const item of this.qaProbeInstances) {
+      if (item.controller) {
+        this.assets.removeAnimationController(item.controller);
+      }
+      item.instance.dispose();
+    }
+    this.qaProbeInstances.length = 0;
+    this.assets.dispose();
     this.creatureRenderer.dispose();
     this.spaceflightScene.dispose(this.renderSystem.scene);
-    this.world.dispose(this.renderSystem.scene);
-    this.sky.dispose(this.renderSystem.scene);
+    this.campaign.dispose();
+    this.mysteryBoard.dispose();
+    this.navigation.dispose();
+    this.worldRuntimeManager.dispose();
+    if (this.legacyVoxelWorld && this.worldRuntime.runtimeType !== 'voxel') {
+      this.legacyVoxelWorld.dispose(this.renderSystem.scene);
+    }
+    this.sky?.dispose(this.renderSystem.scene);
     this.audio.dispose();
     this.renderSystem.dispose();
   }

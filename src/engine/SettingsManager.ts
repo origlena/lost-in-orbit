@@ -1,9 +1,11 @@
 import {
   DEFAULT_GAME_SETTINGS,
+  detectRecommendedVisualQuality,
   GameSettings,
   SETTINGS_STORAGE_KEY,
 } from './SettingsTypes';
 import { CameraMode } from './types';
+import { normalizeNavigationMode } from '../navigation/NavigationMode';
 
 type SettingsListener = (settings: GameSettings) => void;
 
@@ -84,6 +86,7 @@ export function sanitizeSettings(
     fov: Math.round(
       clamp(src.fov as number, 60, 90, DEFAULT_GAME_SETTINGS.fov)
     ),
+    navigationMode: normalizeNavigationMode(src.navigationMode),
   };
 }
 
@@ -150,14 +153,18 @@ export class SettingsManager {
   }
 
   private loadFromStorage(): GameSettings {
-    if (!this.storage) return { ...DEFAULT_GAME_SETTINGS };
+    const base: GameSettings = {
+      ...DEFAULT_GAME_SETTINGS,
+      visualQuality: detectRecommendedVisualQuality(),
+    };
+    if (!this.storage) return base;
     try {
       const raw = this.storage.getItem(this.storageKey);
-      if (!raw) return { ...DEFAULT_GAME_SETTINGS };
+      if (!raw) return base;
       const parsed = JSON.parse(raw) as Partial<GameSettings>;
       return sanitizeSettings(parsed);
     } catch {
-      return { ...DEFAULT_GAME_SETTINGS };
+      return base;
     }
   }
 

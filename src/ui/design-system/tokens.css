@@ -1,0 +1,187 @@
+/* ==========================================================================
+ * LOST IN ORBIT — EXPEDITION INTERFACE DESIGN TOKENS (STAGE UI-1)
+ * Dead Space Remake (2023) diegetic restraint + deep-space instrumentation
+ * ========================================================================== */
+
+:root {
+  /* ------------------------------------------------------------------------
+   * 1. Color System — Deep Graphite, Cold Navy, Controlled Icy Cyan
+   * ------------------------------------------------------------------------ */
+  --lio-bg-void: #06090f;
+  --lio-bg-graphite: #0b1017;
+  --lio-bg-navy: #0e1622;
+  --lio-bg-charcoal: #131c28;
+
+  --lio-surface-hud: rgba(11, 16, 23, 0.86);
+  --lio-surface-elevated: rgba(16, 23, 33, 0.94);
+  --lio-surface-inset: rgba(7, 11, 17, 0.92);
+  --lio-surface-scrim: rgba(6, 9, 15, 0.84);
+
+  /* Primary Accent — Controlled Icy Cyan */
+  --lio-accent-cyan: #67d4e8;
+  --lio-accent-cyan-hover: #8be2f2;
+  --lio-accent-cyan-dim: rgba(103, 212, 232, 0.14);
+  --lio-accent-cyan-border: rgba(103, 212, 232, 0.42);
+
+  /* Supporting Semantic Colors */
+  --lio-text-primary: #eef3f8;
+  --lio-text-secondary: #a8b7c9;
+  --lio-text-muted: #6f8096;
+  --lio-text-inverse: #06090f;
+
+  --lio-status-caution: #e5a93c;
+  --lio-status-caution-bg: rgba(229, 169, 60, 0.14);
+  --lio-status-caution-border: rgba(229, 169, 60, 0.48);
+
+  --lio-status-critical: #d9534f;
+  --lio-status-critical-bg: rgba(217, 83, 79, 0.16);
+  --lio-status-critical-border: rgba(217, 83, 79, 0.54);
+
+  --lio-status-safe: #4db888;
+  --lio-status-safe-bg: rgba(77, 184, 136, 0.14);
+  --lio-status-safe-border: rgba(77, 184, 136, 0.46);
+
+  /* Borders & Hairline Separators */
+  --lio-border-subtle: rgba(168, 183, 201, 0.16);
+  --lio-border-default: rgba(168, 183, 201, 0.24);
+  --lio-border-strong: rgba(168, 183, 201, 0.38);
+  --lio-border-focus: #67d4e8;
+
+  /* ------------------------------------------------------------------------
+   * 2. Typography Families & Scale
+   * ------------------------------------------------------------------------ */
+  --lio-font-display: 'Chakra Petch', system-ui, sans-serif;
+  --lio-font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --lio-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --lio-text-display-xl: clamp(2rem, 4vw, 3.25rem);
+  --lio-text-display-lg: clamp(1.375rem, 2.2vw, 1.875rem);
+  --lio-text-title: 1.125rem;   /* 18px */
+  --lio-text-section: 0.875rem; /* 14px */
+  --lio-text-body: 0.9375rem;   /* 15px */
+  --lio-text-body-sm: 0.8125rem;/* 13px */
+  --lio-text-caption: 0.75rem;  /* 12px */
+  --lio-text-micro: 0.6875rem;  /* 11px */
+
+  /* ------------------------------------------------------------------------
+   * 3. Spacing, Radius & Elevation
+   * ------------------------------------------------------------------------ */
+  --lio-space-1: 0.25rem; /* 4px */
+  --lio-space-2: 0.5rem;  /* 8px */
+  --lio-space-3: 0.75rem; /* 12px */
+  --lio-space-4: 1rem;    /* 16px */
+  --lio-space-5: 1.25rem; /* 20px */
+  --lio-space-6: 1.5rem;  /* 24px */
+  --lio-space-8: 2rem;    /* 32px */
+
+  --lio-radius-xs: 2px;
+  --lio-radius-sm: 4px;
+  --lio-radius-md: 6px;
+
+  --lio-shadow-hud: 0 8px 24px rgba(3, 6, 12, 0.55);
+  --lio-shadow-modal: 0 18px 48px rgba(2, 5, 10, 0.72);
+
+  /* ------------------------------------------------------------------------
+   * 4. Timing & Motion Tokens (Compositor-Friendly)
+   * ------------------------------------------------------------------------ */
+  --lio-ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
+  --lio-duration-fast: 120ms;
+  --lio-duration-normal: 180ms;
+  --lio-duration-slow: 280ms;
+
+  /* ------------------------------------------------------------------------
+   * 5. Layering (Z-Index Hierarchy)
+   * ------------------------------------------------------------------------ */
+  --lio-z-canvas: 0;
+  --lio-z-visor: 10;
+  --lio-z-hud: 20;
+  --lio-z-notifications: 25;
+  --lio-z-prompts: 30;
+  --lio-z-modal: 40;
+  --lio-z-overlay: 50;
+  --lio-z-critical-top: 60;
+
+  /* ------------------------------------------------------------------------
+   * 6. Safe-Area & Live HUD Customization Defaults
+   * ------------------------------------------------------------------------ */
+  --lio-safe-top: max(env(safe-area-inset-top, 0px), 12px);
+  --lio-safe-right: max(env(safe-area-inset-right, 0px), 12px);
+  --lio-safe-bottom: max(env(safe-area-inset-bottom, 0px), 12px);
+  --lio-safe-left: max(env(safe-area-inset-left, 0px), 12px);
+
+  --lio-hud-scale: 1;
+  --lio-hud-opacity: 1;
+}
+
+/* High-contrast accessibility override */
+[data-lio-high-contrast='true'] {
+  --lio-surface-hud: rgba(6, 9, 15, 0.96);
+  --lio-surface-elevated: rgba(8, 12, 19, 0.98);
+  --lio-border-subtle: rgba(238, 243, 248, 0.34);
+  --lio-border-default: rgba(238, 243, 248, 0.52);
+  --lio-border-strong: rgba(238, 243, 248, 0.78);
+  --lio-text-secondary: #d4e0ec;
+  --lio-text-muted: #9fb0c4;
+  --lio-accent-cyan: #8ce6f7;
+}
+
+/* Reduced motion override */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --lio-duration-fast: 0ms;
+    --lio-duration-normal: 0ms;
+    --lio-duration-slow: 0ms;
+  }
+}
+
+[data-lio-reduced-motion='true'] {
+  --lio-duration-fast: 0ms;
+  --lio-duration-normal: 0ms;
+  --lio-duration-slow: 0ms;
+}
+
+[data-lio-reduced-motion='true'] *,
+[data-lio-reduced-motion='true'] *::before,
+[data-lio-reduced-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* Utility classes wired to semantic tokens */
+.lio-surface-hud {
+  background-color: var(--lio-surface-hud);
+  border: 1px solid var(--lio-border-default);
+  box-shadow: var(--lio-shadow-hud);
+  color: var(--lio-text-primary);
+}
+
+.lio-surface-elevated {
+  background-color: var(--lio-surface-elevated);
+  border: 1px solid var(--lio-border-strong);
+  box-shadow: var(--lio-shadow-modal);
+  color: var(--lio-text-primary);
+}
+
+.lio-surface-inset {
+  background-color: var(--lio-surface-inset);
+  border: 1px solid var(--lio-border-subtle);
+  color: var(--lio-text-primary);
+}
+
+.lio-focus-ring:focus-visible {
+  outline: 2px solid var(--lio-border-focus);
+  outline-offset: 2px;
+}
+
+.lio-tabular {
+  font-family: var(--lio-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.lio-safe-pad {
+  padding-top: var(--lio-safe-top);
+  padding-right: var(--lio-safe-right);
+  padding-bottom: var(--lio-safe-bottom);
+  padding-left: var(--lio-safe-left);
+}

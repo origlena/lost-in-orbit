@@ -19,6 +19,7 @@ import {
   restoreWorldFromSave,
   SaveRestoreTargets,
 } from './SaveRestorer';
+import { assessSaveForNonVoxelMigration } from './SaveMigrationPolicy';
 import {
   captureWorldSnapshot,
   generateNewWorldSeed,
@@ -32,6 +33,7 @@ export interface PersistenceCoordinatorOptions {
   backend?: PersistenceBackend;
   slotId?: string;
   autosaveConfig?: Partial<AutosaveConfig>;
+  isNonVoxelRuntime?: boolean;
 }
 
 /**
@@ -46,6 +48,7 @@ export class PersistenceCoordinator {
   private readonly snapshotSource: SaveSnapshotSource;
   private readonly restoreTargets: SaveRestoreTargets;
   private readonly canAutosaveCheck: () => boolean;
+  private readonly isNonVoxelRuntime: boolean;
   private readonly listeners = new Set<PersistenceStateListener>();
 
   private activeSaveId: string = generateSaveId();
@@ -74,6 +77,7 @@ export class PersistenceCoordinator {
     this.snapshotSource = snapshotSource;
     this.restoreTargets = restoreTargets;
     this.canAutosaveCheck = canAutosaveCheck;
+    this.isNonVoxelRuntime = options.isNonVoxelRuntime ?? true;
     this.repository = new SaveRepository(backend);
 
     this.autosave = new AutosaveManager(
@@ -284,6 +288,14 @@ export class PersistenceCoordinator {
     }
 
     const save = loadResult.save;
+    let migrationNotice: string | null = null;
+    if (this.isNonVoxelRuntime && save.voxelModifications.length > 0) {
+      await this.repository.ensurePreMigrationBackup(this.slotId, save);
+      const assessment = assessSaveForNonVoxelMigration(save);
+      migrationNotice =
+        `Legacy SaveGameV8 backed up (${assessment.voxelModifications.totalEditsCount} voxel terrain edits archived read-only; expedition & structures grounded onto NOVA-7 continuous terrain).`;
+    }
+
     const restoreResult = restoreWorldFromSave(
       save,
       this.restoreTargets,
@@ -305,6 +317,9 @@ export class PersistenceCoordinator {
     this.activeRevision = save.metadata.revision;
 
     let notice = loadResult.notice ?? null;
+    if (migrationNotice) {
+      notice = notice ? `${notice} ${migrationNotice}` : migrationNotice;
+    }
     if (restoreResult.safeSpawnFallbackUsed) {
       const spawnMsg =
         'Saved position was obstructed; relocated astronaut safely near the Landing Pod with all progress intact.';

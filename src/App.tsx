@@ -27,12 +27,19 @@ import { LoadingScreen } from './ui/LoadingScreen';
 import { MainMenu } from './ui/MainMenu';
 import { OutpostInteractionModal } from './ui/OutpostInteractionModal';
 import { PauseMenu } from './ui/PauseMenu';
-import { PlanetaryMapModal } from './ui/PlanetaryMapModal';
 import { ORICompanionPanel } from './ui/assistance/ORICompanionPanel';
 import { EnhancedPlanetaryMap } from './ui/navigation/EnhancedPlanetaryMap';
+import type {
+  LandmarkLayer,
+  MapFilterCategory,
+  NavigationMode,
+} from './navigation';
+import type { Vec3 } from './engine/types';
 import { ResearchDatabaseModal } from './ui/research/ResearchDatabaseModal';
 import { StoryCodexModal } from './ui/story/StoryCodexModal';
 import { CreatureFieldGuideModal } from './ui/creatures/CreatureFieldGuideModal';
+import { MysteryBoardModal } from './ui/investigation/MysteryBoardModal';
+import type { AnalysisActionType, EvidenceRelationType } from './story/investigation';
 import { SettingsModal } from './ui/SettingsModal';
 import { SpacecraftConsoleModal } from './ui/SpacecraftConsoleModal';
 import { SpaceflightStationModal } from './ui/SpaceflightStationModal';
@@ -42,6 +49,11 @@ import { SubtitleBar } from './ui/SubtitleBar';
 import { TouchControls, TouchUseActionKind } from './ui/TouchControls';
 import { TransmissionSequenceOverlay } from './ui/TransmissionSequenceOverlay';
 import { UndergroundTerminalModal } from './ui/UndergroundTerminalModal';
+import {
+  ExpeditionUIPreviewSuite,
+  isValidPreviewScreenId,
+} from './ui/previews/ExpeditionUIPreviewSuite';
+import type { PreviewScreenId } from './ui/previews/PreviewData';
 
 function detectTouchEnvironment(): boolean {
   if (typeof window === 'undefined') return false;
@@ -70,6 +82,20 @@ export default function App() {
     detectTouchEnvironment()
   );
   const [touchOverride, setTouchOverride] = useState<boolean | null>(null);
+  const [uiPreviewState, setUiPreviewState] = useState<{
+    open: boolean;
+    screen: PreviewScreenId;
+  }>(() => {
+    if (typeof window === 'undefined') {
+      return { open: false, screen: 'fp-hud' };
+    }
+    const params = new URLSearchParams(window.location.search);
+    const screenParam = params.get('screen');
+    return {
+      open: params.get('uiPreview') === '1',
+      screen: isValidPreviewScreenId(screenParam) ? screenParam : 'fp-hud',
+    };
+  });
 
   useEffect(() => {
     const updateDetection = () => {
@@ -110,8 +136,20 @@ export default function App() {
     if (container && !engineRef.current) {
       const params = new URLSearchParams(window.location.search);
       const autoStart = params.get('autostart') === '1';
+      const legacyVoxel = params.get('legacyVoxel') === '1';
+      const terrainDebugChunks = params.get('terrainDebugChunks') === '1';
+      const terrainDebugLOD = params.get('terrainDebugLOD') === '1';
+      const terrainDebugStreaming =
+        params.get('terrainDebugStreaming') === '1';
+      const assetDebug = params.get('assetDebug') === '1';
       try {
-        engineRef.current = new GameEngine(container, store, autoStart);
+        engineRef.current = new GameEngine(container, store, autoStart, {
+          legacyVoxel,
+          terrainDebugChunks,
+          terrainDebugLOD,
+          terrainDebugStreaming,
+          assetDebug,
+        });
       } catch (err) {
         const message =
           err instanceof Error
@@ -144,6 +182,7 @@ export default function App() {
     hud.isResearchDatabaseOpen ||
     hud.isStoryCodexOpen ||
     hud.isCreatureGuideOpen ||
+    hud.isMysteryBoardOpen ||
     hud.activeOutpostModal !== null ||
     hud.activeUndergroundModal !== null ||
     hud.activeSpaceflightStation !== null ||
@@ -185,6 +224,50 @@ export default function App() {
   const handleCloseCodex = () => engineRef.current?.toggleStoryCodex();
   const handleToggleCreatureGuide = () => engineRef.current?.toggleCreatureFieldGuide();
   const handleCloseCreatureGuide = () => engineRef.current?.toggleCreatureFieldGuide();
+  const handleToggleMysteryBoard = () => engineRef.current?.toggleMysteryBoard();
+  const handleSelectMysteryEvidence = (evidenceId: string | null) =>
+    engineRef.current?.selectMysteryEvidence(evidenceId);
+  const handleAnalyzeMysteryEvidence = (
+    evidenceId: string,
+    actionType: AnalysisActionType
+  ) =>
+    engineRef.current?.analyzeMysteryEvidence(evidenceId, actionType) ?? {
+      ok: false,
+      reason: 'Engine unavailable',
+    };
+  const handleConnectMysteryEvidence = (
+    fromId: string,
+    toId: string,
+    relationType: EvidenceRelationType
+  ) =>
+    engineRef.current?.connectMysteryEvidence(fromId, toId, relationType) ?? {
+      ok: false,
+      reason: 'Engine unavailable',
+    };
+  const handleFormulateMysteryDeduction = (deductionId: string) =>
+    engineRef.current?.formulateMysteryDeduction(deductionId) ?? {
+      ok: false,
+      reason: 'Engine unavailable',
+    };
+  const handleMoveMysteryNode = (evidenceId: string, x: number, y: number) =>
+    engineRef.current?.moveMysteryNode(evidenceId, x, y);
+  const handleTogglePinMysteryEvidence = (evidenceId: string) =>
+    engineRef.current?.togglePinMysteryEvidence(evidenceId);
+  const handleResetMysteryBoardLayout = () =>
+    engineRef.current?.resetMysteryBoardLayout();
+  const handleCompleteValleySynthesis = () =>
+    engineRef.current?.completeFrozenValleyTriangulationFromBoard() ?? {
+      ok: false,
+      reason: 'Engine unavailable',
+    };
+  const handleGetCodexInsights = useCallback(
+    (codexEntryId: string) =>
+      engineRef.current?.mysteryBoard.getConnectedCodexInsights(codexEntryId) ?? {
+        evidenceTitles: [],
+        deductionConclusions: [],
+      },
+    []
+  );
   const handleScan = () => engineRef.current?.performScan();
   const handleCloseOutpostModal = () => engineRef.current?.closeOutpostModal();
   const handleRestoreAuxPower = () =>
@@ -500,6 +583,44 @@ export default function App() {
     engineRef.current?.triggerUseOrPlace();
   }, []);
 
+  const handleSetNavigationMode = useCallback((mode: NavigationMode) => {
+    engineRef.current?.setNavigationMode(mode);
+  }, []);
+  const handleRequestOriHint = useCallback(
+    () => engineRef.current?.requestContextualHint() ?? null,
+    []
+  );
+  const handleAskOriQuestion = useCallback(
+    (query: string) => engineRef.current?.askOriQuestion(query) ?? 'ORI offline.',
+    []
+  );
+  const handleRequestGuidance = useCallback(
+    (target?: {
+      targetId: string;
+      targetLabel: string;
+      targetPosition: Vec3;
+      layer: LandmarkLayer;
+    }) => {
+      engineRef.current?.requestTemporaryGuidance(target);
+    },
+    []
+  );
+  const handleClearGuidance = useCallback(() => {
+    engineRef.current?.clearGuidance();
+  }, []);
+  const handleAddPlayerMarker = useCallback(
+    (label: string, position: Vec3, layer: LandmarkLayer) => {
+      engineRef.current?.addPlayerMapMarker(label, position, layer);
+    },
+    []
+  );
+  const handleRemovePlayerMarker = useCallback((id: string) => {
+    engineRef.current?.removePlayerMapMarker(id);
+  }, []);
+  const handleToggleMapFilter = useCallback((category: MapFilterCategory) => {
+    engineRef.current?.toggleMapFilter(category);
+  }, []);
+
   const activeSlot = hud.inventory.slots[hud.inventory.selectedSlot];
   const activeDef =
     activeSlot?.itemId && activeSlot.quantity > 0
@@ -559,13 +680,16 @@ export default function App() {
         <LoadingScreen progress={hud.loadingProgress} stage={hud.loadingStage} />
       )}
 
-      {hud.gameState === GameState.MENU && (
+      {hud.gameState === GameState.MENU && !uiPreviewState.open && (
         <MainMenu
           persistence={hud.persistence}
           onContinueGame={handleContinueGame}
           onStartNewWorld={handleStartNewWorld}
           onReplayPrologue={handleReplayPrologueFromMenu}
           onOpenSettings={handleOpenSettings}
+          onOpenUiPreview={() =>
+            setUiPreviewState((prev) => ({ ...prev, open: true }))
+          }
           onDismissNotice={handleDismissPersistenceNotice}
         />
       )}
@@ -591,6 +715,9 @@ export default function App() {
 
           <GameHUD
             cameraMode={hud.cameraMode}
+            worldRuntimeType={hud.worldRuntimeType}
+            terrainDebug={hud.terrainDebug}
+            assetDebug={hud.assetDebug}
             pointerLocked={hud.pointerLocked}
             muted={hud.muted}
             coords={hud.playerCoords}
@@ -604,6 +731,7 @@ export default function App() {
             objectives={hud.objectives}
             persistence={hud.persistence}
             story={hud.story}
+            campaign={hud.campaign}
             outpost={hud.outpost}
             underground={hud.underground}
             launchPrep={hud.launchPrep}
@@ -630,10 +758,15 @@ export default function App() {
             onToggleMute={handleToggleMute}
             onPause={handlePause}
             navigationGuidance={hud.navigationGuidance}
+            hybridNavigation={hud.hybridNavigation}
+            onRequestHint={handleRequestOriHint}
+            onClearGuidance={handleClearGuidance}
             onToggleOri={handleToggleOri}
             onToggleResearch={handleToggleResearch}
             onToggleCodex={handleToggleCodex}
             onToggleCreatureGuide={handleToggleCreatureGuide}
+            mysteryBoard={hud.mysteryBoard}
+            onToggleMysteryBoard={handleToggleMysteryBoard}
             onScan={handleScan}
           />
 
@@ -643,6 +776,7 @@ export default function App() {
               hasTargetBlock={hud.targetBlock !== null}
               buildMode={hud.base.buildMode}
               canPlacePreview={hud.base.canPlacePreview}
+              isTerrainMode={hud.worldRuntimeType === 'terrain'}
               interactionPrompt={hud.interactionPrompt}
               onMove={handleTouchMove}
               onJump={handleTouchJump}
@@ -663,6 +797,7 @@ export default function App() {
           {hud.story.isJournalOpen && (
             <StoryJournalModal
               story={hud.story}
+              campaign={hud.campaign}
               outpost={hud.outpost}
               underground={hud.underground}
               launchPrep={hud.launchPrep}
@@ -671,16 +806,24 @@ export default function App() {
               onClose={handleCloseJournal}
               onReplayTutorial={handleReplayTutorial}
               onReplayPrologue={handleReplayPrologueFromJournal}
+              onOpenMysteryBoard={handleToggleMysteryBoard}
             />
           )}
 
           {hud.map.isOpen && engineRef.current && (
             <EnhancedPlanetaryMap
-              navState={engineRef.current.navigationState}
-              waypointSystem={engineRef.current.waypoints}
-              explorationTracker={engineRef.current.exploration}
+              navigationManager={engineRef.current.navigation}
+              navigationMode={hud.hybridNavigation.mode}
               playerPos={hud.playerCoords}
+              playerYaw={hud.map.playerYaw}
               isUnderground={hud.underground.inUnderground}
+              activeGuidance={hud.hybridNavigation.activeGuidance}
+              onSetNavigationMode={handleSetNavigationMode}
+              onRequestGuidance={handleRequestGuidance}
+              onClearGuidance={handleClearGuidance}
+              onAddPlayerMarker={handleAddPlayerMarker}
+              onRemovePlayerMarker={handleRemovePlayerMarker}
+              onToggleFilter={handleToggleMapFilter}
               onClose={handleCloseMap}
             />
           )}
@@ -689,6 +832,10 @@ export default function App() {
             <ORICompanionPanel
               coordinator={engineRef.current.assistance}
               hud={hud}
+              onRequestHint={handleRequestOriHint}
+              onAskQuestion={handleAskOriQuestion}
+              onRequestGuidance={handleRequestGuidance}
+              onClearGuidance={handleClearGuidance}
               onClose={handleCloseOri}
             />
           )}
@@ -703,7 +850,24 @@ export default function App() {
           {hud.isStoryCodexOpen && engineRef.current && (
             <StoryCodexModal
               unlockedIds={engineRef.current.storyCodexState.unlockedCodexIds}
+              codexState={engineRef.current.storyCodexState}
+              getCodexInsights={handleGetCodexInsights}
               onClose={handleCloseCodex}
+            />
+          )}
+
+          {hud.isMysteryBoardOpen && (
+            <MysteryBoardModal
+              mysteryBoard={hud.mysteryBoard}
+              onSelectEvidence={handleSelectMysteryEvidence}
+              onAnalyzeEvidence={handleAnalyzeMysteryEvidence}
+              onConnectEvidence={handleConnectMysteryEvidence}
+              onFormulateDeduction={handleFormulateMysteryDeduction}
+              onMoveNode={handleMoveMysteryNode}
+              onTogglePin={handleTogglePinMysteryEvidence}
+              onResetLayout={handleResetMysteryBoardLayout}
+              onCompleteValleySynthesis={handleCompleteValleySynthesis}
+              onClose={handleToggleMysteryBoard}
             />
           )}
 
@@ -884,6 +1048,13 @@ export default function App() {
           onUpdateSettings={handleUpdateSettings}
           onResetDefaults={handleResetSettings}
           onClose={handleCloseSettings}
+        />
+      )}
+
+      {uiPreviewState.open && (
+        <ExpeditionUIPreviewSuite
+          initialScreen={uiPreviewState.screen}
+          onExit={() => setUiPreviewState((prev) => ({ ...prev, open: false }))}
         />
       )}
     </div>

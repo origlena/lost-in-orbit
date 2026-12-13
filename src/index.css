@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./ui/design-system/tokens.css";
 
 @layer base {
   html,
@@ -9,9 +10,9 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #050814;
-    color: #e8eefc;
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: var(--lio-bg-void);
+    color: var(--lio-text-primary);
+    font-family: var(--lio-font-sans);
     -webkit-font-smoothing: antialiased;
     overscroll-behavior: none;
   }
@@ -25,38 +26,38 @@
 }
 
 .font-display {
-  font-family: 'Chakra Petch', system-ui, sans-serif;
+  font-family: var(--lio-font-display);
 }
 
 .font-mono-hud {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-family: var(--lio-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
 .hud-text-shadow {
-  text-shadow: 0 1px 4px rgba(2, 6, 18, 0.9);
+  text-shadow: 0 1px 4px rgba(3, 6, 12, 0.9);
 }
 
 .hud-panel {
-  background-color: rgba(8, 13, 28, 0.78);
-  border: 1px solid rgba(148, 179, 230, 0.18);
-  box-shadow: 0 10px 28px rgba(2, 5, 16, 0.55);
+  background-color: var(--lio-surface-hud);
+  border: 1px solid var(--lio-border-default);
+  box-shadow: var(--lio-shadow-hud);
 }
 
 .hud-button {
-  background-color: rgba(12, 19, 38, 0.84);
-  border: 1px solid rgba(148, 179, 230, 0.22);
-  color: #e2eafb;
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
+  background-color: var(--lio-surface-elevated);
+  border: 1px solid var(--lio-border-default);
+  color: var(--lio-text-primary);
+  transition: transform var(--lio-duration-fast) var(--lio-ease-standard),
+    background-color var(--lio-duration-fast) ease,
+    border-color var(--lio-duration-fast) ease,
+    color var(--lio-duration-fast) ease;
 }
 
 .hud-button:hover {
-  background-color: rgba(24, 37, 68, 0.92);
-  border-color: rgba(245, 158, 11, 0.65);
-  color: #ffffff;
+  background-color: var(--lio-bg-charcoal);
+  border-color: var(--lio-accent-cyan-border);
+  color: var(--lio-text-primary);
 }
 
 .hud-button:active {
@@ -64,6 +65,6 @@
 }
 
 .hud-button:focus-visible {
-  outline: 2px solid #f59e0b;
+  outline: 2px solid var(--lio-border-focus);
   outline-offset: 2px;
 }

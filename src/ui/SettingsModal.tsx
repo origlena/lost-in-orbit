@@ -1,4 +1,5 @@
 import {
+  Compass,
   Eye,
   Gamepad2,
   Monitor,
@@ -9,6 +10,10 @@ import {
 } from 'lucide-react';
 import { GameSettings, VisualQualityPreset } from '../engine/SettingsTypes';
 import { CameraMode } from '../engine/types';
+import {
+  ALL_NAVIGATION_MODES,
+  NAVIGATION_MODE_CAPABILITIES,
+} from '../navigation/NavigationMode';
 
 interface SettingsModalProps {
   settings: GameSettings;
@@ -57,9 +62,9 @@ const QUALITY_OPTIONS: ReadonlyArray<{
   label: string;
   desc: string;
 }> = [
-  { id: 'high', label: 'High', desc: 'Full resolution & soft shadows' },
-  { id: 'balanced', label: 'Balanced', desc: '1.5x DPR cap & shadows' },
-  { id: 'performance', label: 'Performance', desc: '1.0x DPR & fast lighting' },
+  { id: 'high', label: 'Quality', desc: 'Full DPR, soft shadows & max cryo effects' },
+  { id: 'balanced', label: 'Balanced', desc: '1.5x DPR, shadows & balanced view distance' },
+  { id: 'performance', label: 'Mobile', desc: '1.0x DPR, fast lighting & reduced particles' },
 ];
 
 export function SettingsModal({
@@ -78,7 +83,7 @@ export function SettingsModal({
       onMouseDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
     >
-      <div className="hud-panel w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-sm p-5 sm:p-6 flex flex-col gap-5 border border-sky-400/50">
+      <div className="hud-panel w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-sm p-5 sm:p-6 flex flex-col gap-4 border border-sky-400/50">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-700/60">
           <div className="flex items-center gap-2.5">
@@ -262,6 +267,44 @@ export function SettingsModal({
                 </button>
               </div>
             </div>
+            {/* Navigation Mode (Immersive / Hybrid / Assisted) */}
+            <div className="flex flex-col gap-2 pt-2.5 border-t border-slate-800">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+                    <Compass className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                    <span>Navigation Assistance Mode</span>
+                  </div>
+                  <div className="font-mono-hud text-[11px] text-slate-400">
+                    {NAVIGATION_MODE_CAPABILITIES[settings.navigationMode].description}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {ALL_NAVIGATION_MODES.map((mode) => {
+                    const caps = NAVIGATION_MODE_CAPABILITIES[mode];
+                    const active = settings.navigationMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        data-testid={`setting-nav-mode-${mode}`}
+                        title={caps.description}
+                        onClick={() =>
+                          onUpdateSettings({ navigationMode: mode })
+                        }
+                        className={`min-h-[34px] px-2.5 rounded-sm font-mono-hud text-[11px] uppercase cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#f59e0b] text-[#050814] font-bold'
+                            : 'hud-button text-slate-300'
+                        }`}
+                      >
+                        {caps.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -382,7 +425,7 @@ export function SettingsModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-700/60">
+        <div className="flex items-center justify-between gap-3 pt-3 pb-1 border-t border-slate-700/60 shrink-0">
           <button
             type="button"
             data-testid="settings-reset"

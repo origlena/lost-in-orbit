@@ -11,7 +11,13 @@ function createUndergroundSignTexture(
   title: string,
   subtitle: string,
   accent: string
-): THREE.CanvasTexture {
+): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([7, 17, 32, 255]), 1, 1, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 128;

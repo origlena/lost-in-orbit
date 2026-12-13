@@ -38,6 +38,8 @@ export interface SaveRestoreTargets {
   isSolidAt: (bx: number, by: number, bz: number) => boolean;
   getSurfaceY: (wx: number, wz: number) => number;
   getStaticColliders: () => StaticBoxCollider[];
+  isContinuousTerrain?: boolean;
+  shouldSuppressSurfaceCollision?: (x: number, y: number, z: number) => boolean;
   restoreBaseStructures: (
     structures: ReadonlyArray<SerializedBaseStructure>,
     storages: ReadonlyArray<SerializedStorageContainer>,
@@ -137,7 +139,11 @@ export function resolveSafePlayerPosition(
   savedPos: Vec3,
   query: Pick<
     SaveRestoreTargets,
-    'isSolidAt' | 'getSurfaceY' | 'getStaticColliders'
+    | 'isSolidAt'
+    | 'getSurfaceY'
+    | 'getStaticColliders'
+    | 'isContinuousTerrain'
+    | 'shouldSuppressSurfaceCollision'
   >,
   inSpaceflight = false
 ): { position: Vec3; fallbackUsed: boolean } {
@@ -150,6 +156,13 @@ export function resolveSafePlayerPosition(
     savedPos.x <= 36 &&
     savedPos.z >= -172 &&
     savedPos.z <= -78;
+  const inFrozenCaveBounds =
+    savedPos.x >= -124 &&
+    savedPos.x <= -48 &&
+    savedPos.z >= 4 &&
+    savedPos.z <= 42 &&
+    savedPos.y >= -6.0 &&
+    savedPos.y <= 8.0;
   const inSpacecraftCabinBounds =
     inSpaceflight &&
     savedPos.y >= -0.2 &&
@@ -164,13 +177,23 @@ export function resolveSafePlayerPosition(
     Number.isFinite(savedPos.z) &&
     Math.abs(savedPos.x) < 1_000_000 &&
     Math.abs(savedPos.z) < 1_000_000 &&
-    (inSpacecraftCabinBounds || inSurfaceBounds || inSubglacialBounds);
+    (inSpacecraftCabinBounds || inSurfaceBounds || inSubglacialBounds || inFrozenCaveBounds);
+
+  const isTerrainClearForPos = (candidate: Vec3): boolean => {
+    if (inSpacecraftCabinBounds) return true;
+    if (query.isContinuousTerrain) {
+      if (query.shouldSuppressSurfaceCollision?.(candidate.x, candidate.y, candidate.z)) {
+        return true;
+      }
+      const groundH = query.getSurfaceY(candidate.x, candidate.z);
+      return Number.isFinite(groundH) && candidate.y >= groundH - 0.22;
+    }
+    return isPositionFreeOfTerrain(candidate, query.isSolidAt);
+  };
 
   if (validBounds) {
     const colliders = query.getStaticColliders();
-    const clearOfTerrain =
-      inSpacecraftCabinBounds ||
-      isPositionFreeOfTerrain(savedPos, query.isSolidAt);
+    const clearOfTerrain = isTerrainClearForPos(savedPos);
     const clearOfColliders = !colliders.some((c) =>
       aabbOverlapsCollider(savedPos, c)
     );
@@ -181,7 +204,7 @@ export function resolveSafePlayerPosition(
       };
     }
 
-    // Try nudging up slightly (up to +2 blocks) if player stood on a newly settled surface/floor
+    // Try nudging up slightly (up to +2m) if player stood on a newly settled continuous terrain or floor
     for (let lift = 0.25; lift <= 2.0; lift += 0.25) {
       const candidate: Vec3 = {
         x: savedPos.x,
@@ -190,7 +213,7 @@ export function resolveSafePlayerPosition(
       };
       if (
         candidate.y <= CHUNK_HEIGHT - 2 &&
-        isPositionFreeOfTerrain(candidate, query.isSolidAt) &&
+        isTerrainClearForPos(candidate) &&
         !colliders.some((c) => aabbOverlapsCollider(candidate, c))
       ) {
         return { position: candidate, fallbackUsed: false };
@@ -256,8 +279,43 @@ export function restoreWorldFromSave(
   );
 
   onProgress?.(0.62, 'Rebuilding base structures & cargo containers...');
+  let structuresToRestore = save.baseStructures;
+  if (
+    targets.isContinuousTerrain &&
+    save.voxelModifications.length > 0 &&
+    save.baseStructures.length > 0
+  ) {
+    const floorOrigins = save.baseStructures.filter((s) => s.type === 'base_floor');
+    structuresToRestore = save.baseStructures.map((s) => {
+      const groundH = Math.round(
+        targets.getSurfaceY(s.origin.x + 0.5, s.origin.z + 0.5) * 100
+      ) / 100;
+      let nextY = groundH;
+      if (s.type !== 'base_floor') {
+        const supportFloor = floorOrigins.find(
+          (f) =>
+            s.origin.x >= f.origin.x &&
+            s.origin.x < f.origin.x + 2 &&
+            s.origin.z >= f.origin.z &&
+            s.origin.z < f.origin.z + 2 &&
+            Math.abs(s.origin.y - (f.origin.y + 1)) <= 0.35
+        );
+        if (supportFloor) {
+          const supportY = Math.round(
+            targets.getSurfaceY(supportFloor.origin.x + 0.5, supportFloor.origin.z + 0.5) *
+              100
+          ) / 100;
+          nextY = Math.round((supportY + 0.22) * 100) / 100;
+        }
+      }
+      return {
+        ...s,
+        origin: { x: s.origin.x, y: nextY, z: s.origin.z },
+      };
+    });
+  }
   targets.restoreBaseStructures(
-    save.baseStructures,
+    structuresToRestore,
     save.storageContainers,
     targets.isChunkLoaded
   );

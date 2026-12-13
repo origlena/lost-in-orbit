@@ -22,6 +22,9 @@ import {
 import { EquipmentSnapshot } from '../gameplay/survival/EquipmentSystem';
 import { OxygenWarningLevel } from '../gameplay/survival/OxygenSystem';
 import { NavigationGuidance } from '../gameplay/navigation/NavigationGuidanceSystem';
+import type { HybridNavigationHudState } from '../navigation/NavigationManager';
+import type { CampaignHudState } from '../story/campaign/CampaignTypes';
+import type { MysteryBoardHudState } from '../story/investigation';
 import {
   UndergroundHudSnapshot,
   UndergroundInteractableKind,
@@ -29,6 +32,8 @@ import {
 import { ChunkCoord } from '../world/VoxelCoordinates';
 import { VoxelBlockType } from '../world/VoxelTypes';
 import { SerializedCreatureState } from '../gameplay/creatures/CreatureTypes';
+import { AssetDebugHudState } from '../assets/AssetDiagnostics';
+import { WorldRuntimeType } from '../world/runtime/WorldRuntimeTypes';
 import { GameSettings } from './SettingsTypes';
 
 export enum GameState {
@@ -198,10 +203,25 @@ export interface PlayerState {
   horizontalSpeed: number;
 }
 
+export interface TerrainDebugHudState {
+  enabled: boolean;
+  chunkCount: number;
+  currentChunkX: number;
+  currentChunkZ: number;
+  boundsLabel: string;
+  debugLOD?: boolean;
+  debugStreaming?: boolean;
+  lodSummary?: string;
+  streamingSummary?: string;
+}
+
 export interface HudSnapshot {
   gameState: GameState;
   inputMode: InputMode;
   cameraMode: CameraMode;
+  worldRuntimeType: WorldRuntimeType;
+  terrainDebug: TerrainDebugHudState | null;
+  assetDebug: AssetDebugHudState | null;
   pointerLocked: boolean;
   muted: boolean;
   isSettingsOpen: boolean;
@@ -245,5 +265,9 @@ export interface HudSnapshot {
   isCreatureGuideOpen: boolean;
   creatureState: SerializedCreatureState;
   navigationGuidance: NavigationGuidance | null;
+  hybridNavigation: HybridNavigationHudState;
+  campaign: CampaignHudState;
+  isMysteryBoardOpen: boolean;
+  mysteryBoard: MysteryBoardHudState;
 }
 

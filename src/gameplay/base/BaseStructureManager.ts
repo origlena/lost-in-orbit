@@ -510,7 +510,7 @@ export class BaseStructureManager implements BasePlacementSink {
       const rot = normalizeQuarterTurns(rec.rotationQuarterTurns);
       const origin: Vec3 = {
         x: Math.floor(rec.origin.x),
-        y: Math.floor(rec.origin.y),
+        y: Math.round(rec.origin.y * 100) / 100,
         z: Math.floor(rec.origin.z),
       };
       const fp = getRotatedFootprint(def, rot);
@@ -530,7 +530,7 @@ export class BaseStructureManager implements BasePlacementSink {
         for (let dz = 0; dz < fp.depth; dz++) {
           for (let dx = 0; dx < fp.width; dx++) {
             const cx = origin.x + dx;
-            const cy = origin.y + dy;
+            const cy = Math.floor(origin.y) + dy;
             const cz = origin.z + dz;
             occupiedCells.push({ x: cx, y: cy, z: cz });
             chunkKeySet.add(

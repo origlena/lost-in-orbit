@@ -1,3 +1,6 @@
+import type { SerializedCampaign20State } from '../../story/campaign/CampaignTypes';
+import type { SerializedMysteryBoardState } from '../../story/investigation/MysteryBoardTypes';
+
 export type ChapterId =
   | 'ch1_alone_on_nova7'
   | 'ch2_silent_outpost'
@@ -258,6 +261,10 @@ export interface SerializedStoryState {
   chapterIntroSeenIds: ChapterId[];
   oriTriggeredIds: string[];
   metrics: StoryGameplayMetrics;
+  /** Stage N2: Optional 20-chapter campaign state stored cleanly inside SaveGameV8 */
+  campaign20?: SerializedCampaign20State;
+  /** Stage N3: Persistent Mystery Board investigation state stored cleanly inside SaveGameV8 */
+  mysteryBoard?: SerializedMysteryBoardState;
 }
 
 export interface MissionObjectiveProgressView {

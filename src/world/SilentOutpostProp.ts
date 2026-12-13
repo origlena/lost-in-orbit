@@ -10,7 +10,13 @@ function createSignTexture(
   subText: string,
   accentColor: string,
   bgColor = '#0b1424'
-): THREE.CanvasTexture {
+): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([11, 20, 36, 255]), 1, 1, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 128;
@@ -43,7 +49,13 @@ function createTerminalScreenTexture(
   title: string,
   lines: string[],
   accent: string
-): THREE.CanvasTexture {
+): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([5, 11, 20, 255]), 1, 1, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 160;
@@ -121,13 +133,13 @@ export class SilentOutpostProp {
   private readonly commsScreenMat: THREE.MeshBasicMaterial;
   private readonly sectorBSignMat: THREE.MeshBasicMaterial;
 
-  private readonly sectorBSignSealedTex: THREE.CanvasTexture;
-  private readonly sectorBSignOpenTex: THREE.CanvasTexture;
-  private readonly researchTexOff: THREE.CanvasTexture;
-  private readonly researchTexOn: THREE.CanvasTexture;
-  private readonly commsTexOff: THREE.CanvasTexture;
-  private readonly commsTexDamaged: THREE.CanvasTexture;
-  private readonly commsTexOnline: THREE.CanvasTexture;
+  private readonly sectorBSignSealedTex: THREE.Texture;
+  private readonly sectorBSignOpenTex: THREE.Texture;
+  private readonly researchTexOff: THREE.Texture;
+  private readonly researchTexOn: THREE.Texture;
+  private readonly commsTexOff: THREE.Texture;
+  private readonly commsTexDamaged: THREE.Texture;
+  private readonly commsTexOnline: THREE.Texture;
 
   // Lightweight interior lights (<= 3 unshadowed point lights for software WebGL stability)
   private readonly corridorLight: THREE.PointLight;

@@ -11,7 +11,7 @@ import { INITIAL_RESEARCH_ENTRIES, ResearchEntry } from './ResearchTypes';
 import { SpeciesId } from '../creatures/CreatureTypes';
 
 export interface ScanTargetCandidate {
-  kind: 'block' | 'structure' | 'prop' | 'creature';
+  kind: 'block' | 'structure' | 'prop' | 'creature' | 'resource_node' | 'landmark';
   coords: Vec3;
   blockType?: VoxelBlockType;
   entityId?: string;
@@ -76,25 +76,49 @@ export class ResearchScanner {
     // Match candidate target against research entries
     let entryIdToScan: string | null = null;
 
-    if (target.kind === 'block' && target.blockType !== undefined) {
+    if ((target.kind === 'block' || target.kind === 'resource_node') && target.blockType !== undefined) {
       if (target.blockType === VoxelBlockType.CRYSTAL_ORE) {
         entryIdToScan = 'res_crystal';
+      } else if (target.blockType === VoxelBlockType.ALLOY_PLATE) {
+        entryIdToScan = 'res_landing_pod';
       } else if (
         target.blockType === VoxelBlockType.BASALT ||
         target.blockType === VoxelBlockType.REGOLITH ||
-        target.blockType === VoxelBlockType.OBSIDIAN
+        target.blockType === VoxelBlockType.OBSIDIAN ||
+        target.blockType === VoxelBlockType.CRATER_DUST
       ) {
         entryIdToScan = 'res_iron_ore';
       }
     } else if (target.kind === 'creature' && target.speciesId) {
       entryIdToScan = `res_${target.speciesId}`;
-    } else if (target.kind === 'prop' || target.kind === 'structure') {
-      if (target.entityId?.includes('pod')) {
+    } else if (
+      target.kind === 'prop' ||
+      target.kind === 'structure' ||
+      target.kind === 'landmark'
+    ) {
+      const eid = (target.entityId ?? '').toLowerCase();
+      if (
+        eid.includes('pod') ||
+        eid.includes('ship') ||
+        eid.includes('spacecraft') ||
+        eid.includes('hangar') ||
+        eid.includes('salvage')
+      ) {
         entryIdToScan = 'res_landing_pod';
-      } else if (target.entityId?.includes('outpost') || target.entityId?.includes('comms')) {
+      } else if (
+        eid.includes('outpost') ||
+        eid.includes('comms') ||
+        eid.includes('research_lab') ||
+        eid.includes('signal_ridge')
+      ) {
         entryIdToScan = 'res_outpost_comms';
-      } else if (target.entityId?.includes('ship') || target.entityId?.includes('spacecraft')) {
-        entryIdToScan = 'res_landing_pod';
+      } else if (
+        eid.includes('crystal') ||
+        eid.includes('frozen_cave') ||
+        eid.includes('ancient') ||
+        eid.includes('monolith')
+      ) {
+        entryIdToScan = 'res_crystal';
       }
     }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { OxygenWarningLevel } from '../gameplay/survival/OxygenSystem';
 
 /**
  * Lightweight 3D first-person EVA suit forearms, cuffs, and gloved hands attached to
@@ -11,10 +12,13 @@ export class FirstPersonHandsRig {
   private readonly leftArm = new THREE.Group();
   private readonly rightArm = new THREE.Group();
   private readonly disposables: Array<() => void> = [];
+  private readonly wristGlowMat: THREE.MeshBasicMaterial;
 
   private elapsed = 0;
   private walkPhase = 0;
   private swingProgress = 0;
+  private scanPulseProgress = 0;
+  private oxygenWarning: OxygenWarningLevel = 'none';
 
   constructor() {
     const suitWhiteMat = new THREE.MeshStandardMaterial({
@@ -35,6 +39,7 @@ export class FirstPersonHandsRig {
     const wristGlowMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
     });
+    this.wristGlowMat = wristGlowMat;
 
     const forearmGeo = new THREE.BoxGeometry(0.105, 0.1, 0.34);
     const cuffGeo = new THREE.BoxGeometry(0.118, 0.112, 0.055);
@@ -98,6 +103,14 @@ export class FirstPersonHandsRig {
     this.swingProgress = 1;
   }
 
+  public triggerScanPulse(): void {
+    this.scanPulseProgress = 1;
+  }
+
+  public setOxygenWarningState(warning: OxygenWarningLevel): void {
+    this.oxygenWarning = warning;
+  }
+
   public update(dt: number, horizontalSpeed: number, grounded: boolean): void {
     this.elapsed += dt;
     const speedNorm = grounded ? Math.min(1, horizontalSpeed / 5.5) : 0;
@@ -108,14 +121,30 @@ export class FirstPersonHandsRig {
     if (this.swingProgress > 0) {
       this.swingProgress = Math.max(0, this.swingProgress - dt * 3.8);
     }
+    if (this.scanPulseProgress > 0) {
+      this.scanPulseProgress = Math.max(0, this.scanPulseProgress - dt * 2.2);
+      this.wristGlowMat.color.setHex(this.scanPulseProgress > 0.5 ? 0x34d399 : 0x7dd3fc);
+    } else if (this.oxygenWarning === 'critical' || this.oxygenWarning === 'depleted') {
+      const pulse = Math.sin(this.elapsed * 8.5) > 0;
+      this.wristGlowMat.color.setHex(pulse ? 0xf43f5e : 0xfb7185);
+    } else if (this.oxygenWarning === 'low') {
+      this.wristGlowMat.color.setHex(0xf59e0b);
+    } else {
+      this.wristGlowMat.color.setHex(0x38bdf8);
+    }
     const swingEase = Math.sin(this.swingProgress * Math.PI);
+    const scanRaise = Math.sin(this.scanPulseProgress * Math.PI);
 
     const idleBreath = Math.sin(this.elapsed * 1.55) * 0.006;
     const bobX = Math.cos(this.walkPhase) * 0.016 * speedNorm;
     const bobY = Math.abs(Math.sin(this.walkPhase)) * 0.014 * speedNorm;
 
-    this.leftArm.position.set(-0.34 + bobX, -0.295 - bobY + idleBreath, -0.44);
-    this.leftArm.rotation.set(0.16, 0.24, -0.12);
+    this.leftArm.position.set(
+      -0.34 + bobX + scanRaise * 0.09,
+      -0.295 - bobY + idleBreath + scanRaise * 0.08,
+      -0.44 - scanRaise * 0.06
+    );
+    this.leftArm.rotation.set(0.16 + scanRaise * 0.2, 0.24 + scanRaise * 0.25, -0.12);
 
     this.rightArm.position.set(
       0.35 - bobX - swingEase * 0.06,

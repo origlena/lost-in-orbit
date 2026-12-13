@@ -13,10 +13,18 @@ import {
   PlacedBaseStructure,
 } from './BaseTypes';
 
+export interface BaseTerrainSurfaceSample {
+  inBounds: boolean;
+  height: number | null;
+  slopeY: number;
+}
+
 export interface BaseWorldQuery {
   isChunkLoaded: (cx: number, cz: number) => boolean;
   isSolidVoxel: (wx: number, wy: number, wz: number) => boolean;
   getProtectedLandmarkColliders: () => StaticBoxCollider[];
+  sampleTerrainSurface?: (x: number, z: number) => BaseTerrainSurfaceSample | null;
+  isInsideCaveOrUnderground?: (x: number, y: number, z: number) => boolean;
 }
 
 export interface BasePlacementSink {
@@ -321,29 +329,30 @@ export class BasePlacementSystem {
     existingStructures: PlacedBaseStructure[],
     maxDistance = MAX_BASE_PLACEMENT_DISTANCE
   ): BasePlacementValidation {
-    const def = this.registry.getById(structureId);
-    const origin: Vec3 = {
-      x: Math.floor(rawOrigin.x),
-      y: Math.floor(rawOrigin.y),
-      z: Math.floor(rawOrigin.z),
-    };
+    const isContinuousTerrain = typeof world.sampleTerrainSurface === 'function';
+    const ox = Math.floor(rawOrigin.x);
+    const oz = Math.floor(rawOrigin.z);
+    let oy = Math.floor(rawOrigin.y);
+
     const rot = normalizeQuarterTurns(rotationQuarterTurns);
+    const def = this.registry.getById(structureId);
 
     if (!def) {
+      const fallbackOrigin = { x: ox, y: oy, z: oz };
       return {
         canPlace: false,
         geometryValid: false,
         hasResources: false,
         reason: 'Unknown base structure',
-        origin,
+        origin: fallbackOrigin,
         rotationQuarterTurns: rot,
         bounds: {
-          minX: origin.x,
-          maxX: origin.x + 1,
-          minY: origin.y,
-          maxY: origin.y + 1,
-          minZ: origin.z,
-          maxZ: origin.z + 1,
+          minX: fallbackOrigin.x,
+          maxX: fallbackOrigin.x + 1,
+          minY: fallbackOrigin.y,
+          maxY: fallbackOrigin.y + 1,
+          minZ: fallbackOrigin.z,
+          maxZ: fallbackOrigin.z + 1,
         },
         occupiedCells: [],
         chunkKeys: [],
@@ -351,6 +360,81 @@ export class BasePlacementSystem {
     }
 
     const fp = getRotatedFootprint(def, rot);
+    let terrainGroundValid = true;
+    let terrainFailureReason: string | undefined;
+
+    if (isContinuousTerrain && world.sampleTerrainSurface) {
+      const samplePoints: Array<[number, number]> = [
+        [ox + fp.width * 0.5, oz + fp.depth * 0.5],
+        [ox + 0.15, oz + 0.15],
+        [ox + fp.width - 0.15, oz + 0.15],
+        [ox + 0.15, oz + fp.depth - 0.15],
+        [ox + fp.width - 0.15, oz + fp.depth - 0.15],
+      ];
+      let minH = Infinity;
+      let maxH = -Infinity;
+      let sumH = 0;
+      let count = 0;
+      let minSlopeY = 1;
+
+      for (let i = 0; i < samplePoints.length; i++) {
+        const [sx, sz] = samplePoints[i];
+        const sample = world.sampleTerrainSurface(sx, sz);
+        if (!sample || !sample.inBounds || sample.height === null) {
+          terrainGroundValid = false;
+          terrainFailureReason = 'Terrain out of playable bounds';
+          break;
+        }
+        minH = Math.min(minH, sample.height);
+        maxH = Math.max(maxH, sample.height);
+        minSlopeY = Math.min(minSlopeY, sample.slopeY);
+        sumH += sample.height;
+        count++;
+      }
+
+      if (terrainGroundValid && count > 0) {
+        const avgH = sumH / count;
+        if (minSlopeY < 0.84 || maxH - minH > 0.85) {
+          terrainGroundValid = false;
+          terrainFailureReason = 'Terrain too steep or uneven for foundation';
+        }
+        // Check if non-floor module is placed cleanly on top of an existing BASE_FLOOR deck
+        let snappedToFloorY: number | null = null;
+        if (def.id !== BaseStructureId.BASE_FLOOR) {
+          let matchedColumns = 0;
+          let expectedFloorY: number | null = null;
+          for (let dz = 0; dz < fp.depth; dz++) {
+            for (let dx = 0; dx < fp.width; dx++) {
+              const wx = ox + dx;
+              const wz = oz + dz;
+              const floor = existingStructures.find(
+                (s) =>
+                  s.type === BaseStructureId.BASE_FLOOR &&
+                  s.origin.x === wx &&
+                  s.origin.z === wz &&
+                  Math.abs(s.origin.y - avgH) < 1.35
+              );
+              if (!floor) break;
+              if (expectedFloorY === null) expectedFloorY = floor.origin.y;
+              if (Math.abs(floor.origin.y - expectedFloorY) > 0.12) break;
+              matchedColumns++;
+            }
+          }
+          if (
+            expectedFloorY !== null &&
+            matchedColumns === fp.width * fp.depth
+          ) {
+            snappedToFloorY = expectedFloorY + 0.22;
+          }
+        }
+        oy =
+          Math.round((snappedToFloorY ?? avgH) * 100) / 100;
+      } else {
+        oy = Math.round(rawOrigin.y * 100) / 100;
+      }
+    }
+
+    const origin: Vec3 = { x: ox, y: oy, z: oz };
     const bounds: StaticBoxCollider = {
       minX: origin.x,
       maxX: origin.x + fp.width,
@@ -366,7 +450,7 @@ export class BasePlacementSystem {
       for (let dz = 0; dz < fp.depth; dz++) {
         for (let dx = 0; dx < fp.width; dx++) {
           const cx = origin.x + dx;
-          const cy = origin.y + dy;
+          const cy = Math.floor(origin.y) + dy;
           const cz = origin.z + dz;
           occupiedCells.push({ x: cx, y: cy, z: cz });
           chunkKeySet.add(
@@ -440,15 +524,13 @@ export class BasePlacementSystem {
       }
     }
 
-    // 4. Validate footprint interior clearance against solid terrain voxels
-    for (let i = 0; i < occupiedCells.length; i++) {
-      const cell = occupiedCells[i];
-      if (world.isSolidVoxel(cell.x, cell.y, cell.z)) {
+    if (isContinuousTerrain) {
+      if (!terrainGroundValid) {
         return {
           canPlace: false,
           geometryValid: false,
           hasResources,
-          reason: 'Obstructed by terrain',
+          reason: terrainFailureReason ?? 'Requires flatter terrain for foundation',
           origin,
           rotationQuarterTurns: rot,
           bounds,
@@ -456,33 +538,64 @@ export class BasePlacementSystem {
           chunkKeys,
         };
       }
-    }
-
-    // 5. Validate solid support under every base footprint column (terrain voxel or existing Base Floor)
-    for (let dz = 0; dz < fp.depth; dz++) {
-      for (let dx = 0; dx < fp.width; dx++) {
-        const wx = origin.x + dx;
-        const wz = origin.z + dz;
-        const hasVoxelSupport = world.isSolidVoxel(wx, origin.y - 1, wz);
-        const hasFloorSupport = existingStructures.some(
-          (s) =>
-            s.type === BaseStructureId.BASE_FLOOR &&
-            s.origin.x === wx &&
-            s.origin.z === wz &&
-            s.origin.y === origin.y - 1
-        );
-        if (!hasVoxelSupport && !hasFloorSupport) {
+      if (world.isInsideCaveOrUnderground?.(centerX, origin.y, centerZ)) {
+        return {
+          canPlace: false,
+          geometryValid: false,
+          hasResources,
+          reason: 'Cannot deploy base structure inside cave or shaft',
+          origin,
+          rotationQuarterTurns: rot,
+          bounds,
+          occupiedCells,
+          chunkKeys,
+        };
+      }
+    } else {
+      // 4. Validate footprint interior clearance against solid terrain voxels
+      for (let i = 0; i < occupiedCells.length; i++) {
+        const cell = occupiedCells[i];
+        if (world.isSolidVoxel(cell.x, cell.y, cell.z)) {
           return {
             canPlace: false,
             geometryValid: false,
             hasResources,
-            reason: 'Requires flat solid ground or base floor',
+            reason: 'Obstructed by terrain',
             origin,
             rotationQuarterTurns: rot,
             bounds,
             occupiedCells,
             chunkKeys,
           };
+        }
+      }
+
+      // 5. Validate solid support under every base footprint column (terrain voxel or existing Base Floor)
+      for (let dz = 0; dz < fp.depth; dz++) {
+        for (let dx = 0; dx < fp.width; dx++) {
+          const wx = origin.x + dx;
+          const wz = origin.z + dz;
+          const hasVoxelSupport = world.isSolidVoxel(wx, origin.y - 1, wz);
+          const hasFloorSupport = existingStructures.some(
+            (s) =>
+              s.type === BaseStructureId.BASE_FLOOR &&
+              s.origin.x === wx &&
+              s.origin.z === wz &&
+              s.origin.y === origin.y - 1
+          );
+          if (!hasVoxelSupport && !hasFloorSupport) {
+            return {
+              canPlace: false,
+              geometryValid: false,
+              hasResources,
+              reason: 'Requires flat solid ground or base floor',
+              origin,
+              rotationQuarterTurns: rot,
+              bounds,
+              occupiedCells,
+              chunkKeys,
+            };
+          }
         }
       }
     }
@@ -517,7 +630,15 @@ export class BasePlacementSystem {
     // 7. Reject overlap with existing placed base structures
     for (let i = 0; i < existingStructures.length; i++) {
       const other = existingStructures[i];
-      // Allow placing walls/storage/solar/habitat cleanly on top of a Base Floor at y-1
+      // In continuous terrain mode, non-floor modules stacked on top of a Base Floor deck sit at other.origin.y + 0.22
+      if (
+        isContinuousTerrain &&
+        def.id !== BaseStructureId.BASE_FLOOR &&
+        other.type === BaseStructureId.BASE_FLOOR &&
+        Math.abs(origin.y - (other.origin.y + 0.22)) < 0.05
+      ) {
+        continue;
+      }
       if (boxesOverlap(bounds, other.bounds)) {
         return {
           canPlace: false,

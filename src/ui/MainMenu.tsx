@@ -20,6 +20,7 @@ interface MainMenuProps {
   onStartNewWorld: () => void;
   onReplayPrologue: () => void;
   onOpenSettings: () => void;
+  onOpenUiPreview?: () => void;
   onDismissNotice: () => void;
 }
 
@@ -42,6 +43,7 @@ export function MainMenu({
   onStartNewWorld,
   onReplayPrologue,
   onOpenSettings,
+  onOpenUiPreview,
   onDismissNotice,
 }: MainMenuProps) {
   const [confirmingNewWorld, setConfirmingNewWorld] = useState(false);
@@ -281,6 +283,17 @@ export function MainMenu({
               <Award className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-hidden="true" />
               <span>Credits</span>
             </button>
+
+            {onOpenUiPreview && (
+              <button
+                type="button"
+                data-testid="menu-ui-preview"
+                onClick={onOpenUiPreview}
+                className="hud-button min-h-[42px] px-3.5 py-2 rounded-sm font-display font-semibold text-xs tracking-[0.08em] uppercase text-[#67d4e8] hover:text-white cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+              >
+                <span>Interface Preview</span>
+              </button>
+            )}
           </div>
         </div>
       </main>

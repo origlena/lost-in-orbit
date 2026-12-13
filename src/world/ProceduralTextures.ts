@@ -369,10 +369,20 @@ export function createPlanetaryRingTexture(): THREE.CanvasTexture {
   return texture;
 }
 
+function createFallbackDataTexture(r: number, g: number, b: number, a: number): THREE.DataTexture {
+  const data = new Uint8Array([r, g, b, a]);
+  const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Soft radial shadow disc texture for grounding actors and props on terrain.
  */
-export function createContactShadowTexture(): THREE.CanvasTexture {
+export function createContactShadowTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    return createFallbackDataTexture(0, 0, 0, 0);
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 128;
@@ -390,9 +400,9 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 }
 
 export interface SpacecraftHullTextures {
-  albedoMap: THREE.CanvasTexture;
-  bumpMap: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
+  albedoMap: THREE.Texture;
+  bumpMap: THREE.Texture;
+  roughnessMap: THREE.Texture;
   dispose: () => void;
 }
 
@@ -403,6 +413,22 @@ export interface SpacecraftHullTextures {
 export function createSpacecraftHullTextures(
   maxAnisotropy = 4
 ): SpacecraftHullTextures {
+  if (typeof document === 'undefined') {
+    const albedoMap = createFallbackDataTexture(226, 232, 240, 255);
+    albedoMap.colorSpace = THREE.SRGBColorSpace;
+    const bumpMap = createFallbackDataTexture(144, 144, 144, 255);
+    const roughnessMap = createFallbackDataTexture(140, 140, 140, 255);
+    return {
+      albedoMap,
+      bumpMap,
+      roughnessMap,
+      dispose: () => {
+        albedoMap.dispose();
+        bumpMap.dispose();
+        roughnessMap.dispose();
+      },
+    };
+  }
   const size = 256;
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = size;

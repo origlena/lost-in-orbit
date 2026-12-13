@@ -1,4 +1,8 @@
 import { CameraMode } from './types';
+import {
+  DEFAULT_NAVIGATION_MODE,
+  NavigationMode,
+} from '../navigation/NavigationMode';
 
 export const SETTINGS_STORAGE_KEY = 'lost-in-orbit-settings-v1';
 
@@ -16,6 +20,20 @@ export interface GameSettings {
   preferredCameraMode: CameraMode;
   visualQuality: VisualQualityPreset;
   fov: number; // 60..90
+  navigationMode: NavigationMode;
+}
+
+export function detectRecommendedVisualQuality(): VisualQualityPreset {
+  if (typeof window === 'undefined') return 'balanced';
+  const coarsePointer =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const hasTouch =
+    typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+  if (coarsePointer || (hasTouch && window.innerWidth < 960) || window.innerWidth < 800) {
+    return 'performance';
+  }
+  return 'balanced';
 }
 
 export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = {
@@ -28,6 +46,7 @@ export const DEFAULT_GAME_SETTINGS: Readonly<GameSettings> = {
   mouseSensitivity: 1.0,
   invertY: false,
   preferredCameraMode: CameraMode.FIRST_PERSON,
-  visualQuality: 'high',
+  visualQuality: 'balanced',
   fov: 68,
+  navigationMode: DEFAULT_NAVIGATION_MODE,
 };

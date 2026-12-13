@@ -105,6 +105,27 @@ export class SaveRepository {
     return this.db.archivePrimaryAndReset(slotId, freshSave);
   }
 
+  /**
+   * Preserves an untouched read-only copy of a legacy voxel SaveGameV8 record in a
+   * dedicated pre-migration backup slot before transitioning it to continuous terrain.
+   */
+  public async ensurePreMigrationBackup(
+    slotId: string,
+    legacySave: SaveGame
+  ): Promise<{ created: boolean; ok: boolean; backupSlotId: string }> {
+    const backupSlotId = `${slotId}-pre-nonvoxel-v8-backup`;
+    try {
+      const existing = await this.db.readPrimaryRaw(backupSlotId);
+      if (existing !== null) {
+        return { created: false, ok: true, backupSlotId };
+      }
+      const res = await this.commitSave(backupSlotId, legacySave);
+      return { created: res.ok, ok: res.ok, backupSlotId };
+    } catch {
+      return { created: false, ok: false, backupSlotId };
+    }
+  }
+
   private decodeCandidate(raw: unknown): {
     ok: boolean;
     save?: SaveGame;

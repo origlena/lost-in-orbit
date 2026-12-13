@@ -44,9 +44,20 @@ import {
   UndergroundHudSnapshot,
 } from '../gameplay/underground/UndergroundTypes';
 import { NavigationGuidance } from '../gameplay/navigation/NavigationGuidanceSystem';
+import {
+  createDefaultHybridNavigationHudState,
+  HybridNavigationHudState,
+} from '../navigation/NavigationManager';
+import { CAMPAIGN_20_CHAPTERS, CAMPAIGN_ACTS } from '../story/campaign/ChapterDefinition';
+import type { CampaignHudState } from '../story/campaign/CampaignTypes';
+import { createDefaultMysteryBoardHudState } from '../story/investigation/MysteryBoardManager';
+import type { MysteryBoardHudState } from '../story/investigation/MysteryBoardTypes';
+import { CAMPAIGN_EVIDENCE_DEFINITIONS } from '../story/campaign/EvidenceContracts';
 import { createIdleCinematicHudState } from '../cinematic/OpeningCinematic';
 import { ChunkCoord } from '../world/VoxelCoordinates';
 import { VoxelBlockType } from '../world/VoxelTypes';
+import { AssetDebugHudState } from '../assets/AssetDiagnostics';
+import { WorldRuntimeType } from '../world/runtime/WorldRuntimeTypes';
 import { DEFAULT_GAME_SETTINGS, GameSettings } from './SettingsTypes';
 import {
   ActionFeedbackHud,
@@ -61,6 +72,7 @@ import {
   PlanetaryMapHudState,
   SurvivalHudState,
   TargetBlockHudInfo,
+  TerrainDebugHudState,
   UndergroundModalKind,
   Vec3,
 } from './types';
@@ -159,7 +171,7 @@ function createDefaultObjectives(): ObjectiveHudState {
     totalCount: 7,
     currentLabel: 'Gather Resources & Craft Components',
     currentHint:
-      'Mine Basalt & Aether Crystals, then open Cargo [E] to craft components',
+      'Harvest Basalt & Aether Crystal deposits, then open Cargo [E] to craft components',
     allCompleted: false,
     steps: [],
   };
@@ -295,6 +307,64 @@ function createDefaultMap(): PlanetaryMapHudState {
   };
 }
 
+function createDefaultCampaignHudState(): CampaignHudState {
+  const first = CAMPAIGN_20_CHAPTERS[0];
+  const act1 = CAMPAIGN_ACTS[0];
+  const actMap = new Map(CAMPAIGN_ACTS.map((a) => [a.id, a]));
+  return {
+    currentActId: act1.id,
+    currentActNumber: act1.number,
+    currentActRoman: act1.romanNumeral,
+    currentActTitle: act1.title,
+    currentChapterId: first.id,
+    currentChapterNumber: first.number,
+    currentChapterTitle: first.title,
+    currentChapterSummary: first.narrativeSummary,
+    currentChapterImplementationStatus: first.implementationStatus,
+    completedChapterCount: 0,
+    totalChapterCount: CAMPAIGN_20_CHAPTERS.length,
+    activeObjectives: first.mainObjectives.map((obj) => ({
+      id: obj.id,
+      title: obj.title,
+      description: obj.description,
+      category: obj.category,
+      required: obj.required,
+      state: 'ACTIVE',
+      currentCount: 0,
+      targetCount: Math.max(1, obj.targetCount),
+      landmarkId: obj.landmarkId,
+    })),
+    activePrimaryObjectiveTitle: first.mainObjectives[0]?.title ?? null,
+    activePrimaryObjectiveDescription: first.mainObjectives[0]?.description ?? null,
+    mainObjectivesCompleted: 0,
+    mainObjectivesTotal: first.mainObjectives.length,
+    unlockedEvidenceCount: 0,
+    totalEvidenceCount: CAMPAIGN_EVIDENCE_DEFINITIONS.length,
+    campaignCompleted: false,
+    recentFeedback: null,
+    chapters: CAMPAIGN_20_CHAPTERS.map((ch, idx) => {
+      const chAct = actMap.get(ch.actId);
+      return {
+        id: ch.id,
+        number: ch.number,
+        title: ch.title,
+        actId: ch.actId,
+        actRoman: chAct?.romanNumeral ?? 'I',
+        actTitle: chAct?.title ?? '',
+        state: idx === 0 ? 'ACTIVE' : 'LOCKED',
+        implementationStatus: ch.implementationStatus,
+        narrativeSummary: ch.narrativeSummary,
+        endingBeat: ch.endingBeat,
+        unlockDescription: ch.unlockCondition.description,
+        mainObjectiveCompleted: 0,
+        mainObjectiveTotal: ch.mainObjectives.length,
+        optionalDiscoveryCompleted: 0,
+        optionalDiscoveryTotal: ch.optionalDiscoveries.length,
+      };
+    }),
+  };
+}
+
 /**
  * Observable store bridging the 60fps simulation engine and React UI.
  * Avoids 60Hz React re-renders by diffing discrete HUD values and throttling telemetry updates.
@@ -309,6 +379,9 @@ export class GameStateStore {
       gameState: GameState.LOADING,
       inputMode: InputMode.MENU,
       cameraMode: CameraMode.THIRD_PERSON,
+      worldRuntimeType: 'terrain',
+      terrainDebug: null,
+      assetDebug: null,
       pointerLocked: false,
       muted: false,
       isSettingsOpen: false,
@@ -352,6 +425,10 @@ export class GameStateStore {
       isCreatureGuideOpen: false,
       creatureState: createDefaultCreatureState(),
       navigationGuidance: null,
+      hybridNavigation: createDefaultHybridNavigationHudState(),
+      campaign: createDefaultCampaignHudState(),
+      isMysteryBoardOpen: false,
+      mysteryBoard: createDefaultMysteryBoardHudState(),
       ...initial,
     };
     this.syncBodyState(this.snapshot.gameState);
@@ -415,6 +492,65 @@ export class GameStateStore {
   public setPointerLocked(locked: boolean): void {
     if (this.snapshot.pointerLocked === locked) return;
     this.snapshot = { ...this.snapshot, pointerLocked: locked };
+    this.emit();
+  }
+
+  public setWorldRuntimeType(worldRuntimeType: WorldRuntimeType): void {
+    if (this.snapshot.worldRuntimeType === worldRuntimeType) return;
+    this.snapshot = { ...this.snapshot, worldRuntimeType };
+    this.emit();
+  }
+
+  public setTerrainDebug(terrainDebug: TerrainDebugHudState | null): void {
+    const prev = this.snapshot.terrainDebug;
+    if (
+      prev === terrainDebug ||
+      (prev &&
+        terrainDebug &&
+        prev.enabled === terrainDebug.enabled &&
+        prev.chunkCount === terrainDebug.chunkCount &&
+        prev.currentChunkX === terrainDebug.currentChunkX &&
+        prev.currentChunkZ === terrainDebug.currentChunkZ &&
+        prev.boundsLabel === terrainDebug.boundsLabel &&
+        prev.debugLOD === terrainDebug.debugLOD &&
+        prev.debugStreaming === terrainDebug.debugStreaming &&
+        prev.lodSummary === terrainDebug.lodSummary &&
+        prev.streamingSummary === terrainDebug.streamingSummary)
+    ) {
+      return;
+    }
+    this.snapshot = { ...this.snapshot, terrainDebug };
+    this.emit();
+  }
+
+  public setAssetDebug(assetDebug: AssetDebugHudState | null): void {
+    const prev = this.snapshot.assetDebug;
+    if (prev === null && assetDebug === null) return;
+    if (
+      prev &&
+      assetDebug &&
+      prev.enabled === assetDebug.enabled &&
+      prev.qualityProfile === assetDebug.qualityProfile &&
+      prev.totalRegistered === assetDebug.totalRegistered &&
+      prev.loadedCount === assetDebug.loadedCount &&
+      prev.loadingCount === assetDebug.loadingCount &&
+      prev.failedCount === assetDebug.failedCount &&
+      prev.cachedCount === assetDebug.cachedCount &&
+      prev.activeModelInstances === assetDebug.activeModelInstances &&
+      prev.textureCount === assetDebug.textureCount &&
+      prev.memoryMB === assetDebug.memoryMB &&
+      prev.entries.length === assetDebug.entries.length &&
+      prev.entries.every(
+        (e, idx) =>
+          e.id === assetDebug.entries[idx].id &&
+          e.state === assetDebug.entries[idx].state &&
+          e.instances === assetDebug.entries[idx].instances &&
+          e.error === assetDebug.entries[idx].error
+      )
+    ) {
+      return;
+    }
+    this.snapshot = { ...this.snapshot, assetDebug };
     this.emit();
   }
 
@@ -1090,6 +1226,17 @@ export class GameStateStore {
     this.emit();
   }
 
+  public setMysteryBoardOpen(isOpen: boolean): void {
+    if (this.snapshot.isMysteryBoardOpen === isOpen) return;
+    this.snapshot = { ...this.snapshot, isMysteryBoardOpen: isOpen };
+    this.emit();
+  }
+
+  public setMysteryBoardState(state: MysteryBoardHudState): void {
+    this.snapshot = { ...this.snapshot, mysteryBoard: state };
+    this.emit();
+  }
+
   public setCreatureState(state: SerializedCreatureState): void {
     const prev = this.snapshot.creatureState;
     if (
@@ -1129,6 +1276,115 @@ export class GameStateStore {
     this.snapshot = {
       ...this.snapshot,
       navigationGuidance: guidance ? { ...guidance } : null,
+    };
+    this.emit();
+  }
+
+  public setHybridNavigation(next: HybridNavigationHudState): void {
+    const prev = this.snapshot.hybridNavigation;
+    const prevSigBucket = Math.round(prev.signal.intensity * 20);
+    const nextSigBucket = Math.round(next.signal.intensity * 20);
+    const sameGuidance =
+      (prev.activeGuidance === null && next.activeGuidance === null) ||
+      (prev.activeGuidance !== null &&
+        next.activeGuidance !== null &&
+        prev.activeGuidance.id === next.activeGuidance.id &&
+        prev.activeGuidance.distanceMeters === next.activeGuidance.distanceMeters &&
+        prev.activeGuidance.bearingDegrees === next.activeGuidance.bearingDegrees &&
+        prev.activeGuidance.relativeAngleDegrees === next.activeGuidance.relativeAngleDegrees &&
+        prev.activeGuidance.advisoryText === next.activeGuidance.advisoryText);
+    const sameNearby =
+      (prev.nearbyLandmark === null && next.nearbyLandmark === null) ||
+      (prev.nearbyLandmark !== null &&
+        next.nearbyLandmark !== null &&
+        prev.nearbyLandmark.id === next.nearbyLandmark.id &&
+        prev.nearbyLandmark.state === next.nearbyLandmark.state &&
+        prev.nearbyLandmark.distanceMeters === next.nearbyLandmark.distanceMeters &&
+        prev.nearbyLandmark.relativeAngleDegrees === next.nearbyLandmark.relativeAngleDegrees);
+    const sameHint =
+      (prev.lastHint === null && next.lastHint === null) ||
+      (prev.lastHint !== null &&
+        next.lastHint !== null &&
+        prev.lastHint.id === next.lastHint.id &&
+        prev.lastHint.cooldownActive === next.lastHint.cooldownActive);
+    const sameFilters =
+      prev.mapFilters.landmarks === next.mapFilters.landmarks &&
+      prev.mapFilters.research_facilities === next.mapFilters.research_facilities &&
+      prev.mapFilters.signal_anomalies === next.mapFilters.signal_anomalies &&
+      prev.mapFilters.creature_observations === next.mapFilters.creature_observations &&
+      prev.mapFilters.survival_resources === next.mapFilters.survival_resources &&
+      prev.mapFilters.story_discoveries === next.mapFilters.story_discoveries &&
+      prev.mapFilters.player_markers === next.mapFilters.player_markers;
+
+    if (
+      prev.mode === next.mode &&
+      prev.headingDegrees === next.headingDegrees &&
+      prev.activeLayer === next.activeLayer &&
+      prev.signal.detected === next.signal.detected &&
+      prev.signal.sourceId === next.signal.sourceId &&
+      prev.signal.directionalCue === next.signal.directionalCue &&
+      prev.signal.canRecordNow === next.signal.canRecordNow &&
+      prev.signal.alreadyRecorded === next.signal.alreadyRecorded &&
+      prevSigBucket === nextSigBucket &&
+      sameGuidance &&
+      sameNearby &&
+      sameHint &&
+      sameFilters &&
+      prev.playerMarkerCount === next.playerMarkerCount &&
+      prev.recordedSignalCount === next.recordedSignalCount &&
+      prev.discoveryCounts.surveyedSectors === next.discoveryCounts.surveyedSectors &&
+      prev.discoveryCounts.discoveredLandmarks === next.discoveryCounts.discoveredLandmarks &&
+      prev.discoveryCounts.investigatedLandmarks === next.discoveryCounts.investigatedLandmarks
+    ) {
+      return;
+    }
+
+    this.snapshot = {
+      ...this.snapshot,
+      hybridNavigation: next,
+    };
+    this.emit();
+  }
+
+  public setCampaignState(next: CampaignHudState): void {
+    const prev = this.snapshot.campaign;
+    const samePrimary =
+      prev.currentActId === next.currentActId &&
+      prev.currentChapterId === next.currentChapterId &&
+      prev.completedChapterCount === next.completedChapterCount &&
+      prev.mainObjectivesCompleted === next.mainObjectivesCompleted &&
+      prev.mainObjectivesTotal === next.mainObjectivesTotal &&
+      prev.unlockedEvidenceCount === next.unlockedEvidenceCount &&
+      prev.campaignCompleted === next.campaignCompleted &&
+      prev.activePrimaryObjectiveTitle === next.activePrimaryObjectiveTitle &&
+      (prev.recentFeedback?.id ?? null) === (next.recentFeedback?.id ?? null);
+
+    const sameObjectives =
+      prev.activeObjectives.length === next.activeObjectives.length &&
+      prev.activeObjectives.every(
+        (o, idx) =>
+          o.id === next.activeObjectives[idx].id &&
+          o.state === next.activeObjectives[idx].state &&
+          o.currentCount === next.activeObjectives[idx].currentCount
+      );
+
+    const sameChapters =
+      prev.chapters.length === next.chapters.length &&
+      prev.chapters.every(
+        (c, idx) =>
+          c.id === next.chapters[idx].id &&
+          c.state === next.chapters[idx].state &&
+          c.mainObjectiveCompleted === next.chapters[idx].mainObjectiveCompleted &&
+          c.optionalDiscoveryCompleted === next.chapters[idx].optionalDiscoveryCompleted
+      );
+
+    if (samePrimary && sameObjectives && sameChapters) {
+      return;
+    }
+
+    this.snapshot = {
+      ...this.snapshot,
+      campaign: next,
     };
     this.emit();
   }

@@ -4,6 +4,8 @@
  */
 
 import { Vec3 } from '../../engine/types';
+import type { DiscoveryState } from '../../navigation/LandmarkRegistry';
+import type { PlayerMapMarker } from '../../navigation/DiscoveryMap';
 
 export interface Waypoint {
   id: string;
@@ -31,6 +33,13 @@ export interface SerializedNavigationState {
   discoveredLocations: Record<string, boolean>;
   exploredSurfaceChunks: string[]; // "cx,cz"
   exploredUndergroundChunks: string[]; // "cx,cz"
+  /** Optional Stage N1 Hybrid Navigation fields (backward-compatible with SaveGameV8) */
+  landmarkStates?: Record<string, DiscoveryState>;
+  surveyedSurfaceSectors?: string[];
+  surveyedUndergroundSectors?: string[];
+  recordedSignalIds?: string[];
+  playerMarkers?: PlayerMapMarker[];
+  shownHintIds?: string[];
 }
 
 export const KNOWN_WORLD_LOCATIONS: Omit<LocationDiscovery, 'discovered' | 'discoveredAt'>[] = [

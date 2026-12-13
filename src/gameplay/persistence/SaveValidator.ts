@@ -9,6 +9,8 @@ import { FUEL_CELLS_REQUIRED } from '../launch/LaunchPrepTypes';
 import { OUTPOST_RESEARCH_LOG_IDS, OutpostLogId } from '../outpost/OutpostTypes';
 import { ShipRegistry } from '../ship/ShipRegistry';
 import { ShipSystemId } from '../ship/ShipTypes';
+import { DEFAULT_CAMPAIGN_REGISTRY } from '../../story/campaign/CampaignRegistry';
+import { validateSerializedMysteryBoardState } from '../../story/investigation/EvidenceValidation';
 import {
   CAMPAIGN_ID,
   CHAPTER_BY_ID,
@@ -336,6 +338,142 @@ function validateStoryState(rawStory: unknown, errors: string[]): void {
         errors.push(`story.metrics.${obf} must be boolean when provided`);
       }
     }
+  }
+
+  if (rawStory.campaign20 !== undefined) {
+    validateCampaign20State(rawStory.campaign20, errors);
+  }
+
+  if (rawStory.mysteryBoard !== undefined) {
+    validateSerializedMysteryBoardState(rawStory.mysteryBoard, errors);
+  }
+}
+
+const VALID_CAMPAIGN20_CHAPTER_STATES = new Set<string>([
+  'LOCKED',
+  'UNLOCKED',
+  'ACTIVE',
+  'COMPLETED',
+]);
+
+const VALID_CAMPAIGN20_OBJ_STATES = new Set<string>([
+  'LOCKED',
+  'AVAILABLE',
+  'ACTIVE',
+  'COMPLETED',
+  'FAILED',
+]);
+
+const VALID_CAMPAIGN20_EVIDENCE_STATES = new Set<string>([
+  'UNDISCOVERED',
+  'RECOVERED',
+  'ANALYZED',
+  'CONNECTED',
+]);
+
+function validateCampaign20State(rawC20: unknown, errors: string[]): void {
+  if (!isPlainObject(rawC20)) {
+    errors.push('story.campaign20 must be an object when provided');
+    return;
+  }
+
+  if (rawC20.version !== 1) {
+    errors.push(`story.campaign20.version "${String(rawC20.version)}" is invalid`);
+  }
+
+  if (
+    typeof rawC20.currentChapterId !== 'string' ||
+    !DEFAULT_CAMPAIGN_REGISTRY.hasChapter(rawC20.currentChapterId)
+  ) {
+    errors.push(
+      `story.campaign20.currentChapterId "${String(rawC20.currentChapterId)}" is invalid`
+    );
+  }
+
+  if (!isPlainObject(rawC20.chapterStates)) {
+    errors.push('story.campaign20.chapterStates must be an object');
+  } else {
+    for (const [cid, st] of Object.entries(rawC20.chapterStates)) {
+      if (!DEFAULT_CAMPAIGN_REGISTRY.hasChapter(cid)) {
+        errors.push(`story.campaign20.chapterStates contains unknown chapter "${cid}"`);
+      } else if (typeof st !== 'string' || !VALID_CAMPAIGN20_CHAPTER_STATES.has(st)) {
+        errors.push(`story.campaign20.chapterStates["${cid}"] has invalid state "${String(st)}"`);
+      }
+    }
+  }
+
+  if (!Array.isArray(rawC20.completedChapterIds)) {
+    errors.push('story.campaign20.completedChapterIds must be an array');
+  } else {
+    for (const cid of rawC20.completedChapterIds) {
+      if (typeof cid !== 'string' || !DEFAULT_CAMPAIGN_REGISTRY.hasChapter(cid)) {
+        errors.push(`story.campaign20.completedChapterIds contains unknown chapter "${String(cid)}"`);
+      }
+    }
+  }
+
+  if (!Array.isArray(rawC20.introSeenChapterIds)) {
+    errors.push('story.campaign20.introSeenChapterIds must be an array');
+  } else {
+    for (const cid of rawC20.introSeenChapterIds) {
+      if (typeof cid !== 'string' || !DEFAULT_CAMPAIGN_REGISTRY.hasChapter(cid)) {
+        errors.push(`story.campaign20.introSeenChapterIds contains unknown chapter "${String(cid)}"`);
+      }
+    }
+  }
+
+  if (!isPlainObject(rawC20.objectiveStates)) {
+    errors.push('story.campaign20.objectiveStates must be an object');
+  } else {
+    for (const [oid, entry] of Object.entries(rawC20.objectiveStates)) {
+      if (!DEFAULT_CAMPAIGN_REGISTRY.getObjective(oid)) {
+        errors.push(`story.campaign20.objectiveStates contains unknown objective "${oid}"`);
+        continue;
+      }
+      if (!isPlainObject(entry)) {
+        errors.push(`story.campaign20.objectiveStates["${oid}"] must be an object`);
+        continue;
+      }
+      if (typeof entry.state !== 'string' || !VALID_CAMPAIGN20_OBJ_STATES.has(entry.state)) {
+        errors.push(`story.campaign20.objectiveStates["${oid}"].state is invalid`);
+      }
+      if (!isFiniteNumber(entry.currentCount) || entry.currentCount < 0) {
+        errors.push(`story.campaign20.objectiveStates["${oid}"].currentCount must be non-negative`);
+      }
+    }
+  }
+
+  if (!isPlainObject(rawC20.evidenceStates)) {
+    errors.push('story.campaign20.evidenceStates must be an object');
+  } else {
+    for (const [eid, entry] of Object.entries(rawC20.evidenceStates)) {
+      if (!DEFAULT_CAMPAIGN_REGISTRY.getEvidence(eid)) {
+        errors.push(`story.campaign20.evidenceStates contains unknown evidence "${eid}"`);
+        continue;
+      }
+      if (!isPlainObject(entry)) {
+        errors.push(`story.campaign20.evidenceStates["${eid}"] must be an object`);
+        continue;
+      }
+      if (typeof entry.state !== 'string' || !VALID_CAMPAIGN20_EVIDENCE_STATES.has(entry.state)) {
+        errors.push(`story.campaign20.evidenceStates["${eid}"].state is invalid`);
+      }
+    }
+  }
+
+  if (!Array.isArray(rawC20.storyFlags) || rawC20.storyFlags.some((f) => typeof f !== 'string')) {
+    errors.push('story.campaign20.storyFlags must be an array of strings');
+  }
+
+  if (
+    !Array.isArray(rawC20.recentDiscoveries) ||
+    rawC20.recentDiscoveries.some((d) => typeof d !== 'string')
+  ) {
+    errors.push('story.campaign20.recentDiscoveries must be an array of strings');
+  }
+
+  if (typeof rawC20.legacyMapped !== 'boolean') {
+    errors.push('story.campaign20.legacyMapped must be boolean');
   }
 }
 
@@ -833,13 +971,15 @@ export function validateSaveGameV8(raw: unknown): SaveValidationResult {
       }
       if (
         !isPlainObject(st.origin) ||
-        !isFiniteInteger(st.origin.x) ||
-        !isFiniteInteger(st.origin.y) ||
-        !isFiniteInteger(st.origin.z) ||
-        st.origin.y < 0 ||
+        !isFiniteNumber(st.origin.x) ||
+        !isFiniteNumber(st.origin.y) ||
+        !isFiniteNumber(st.origin.z) ||
+        Math.abs(st.origin.x) > 4096 ||
+        Math.abs(st.origin.z) > 4096 ||
+        st.origin.y < -16 ||
         st.origin.y >= CHUNK_HEIGHT
       ) {
-        errors.push(`baseStructures[${i}].origin must be valid integer world coordinates`);
+        errors.push(`baseStructures[${i}].origin must be valid finite world coordinates`);
       }
       if (
         !isFiniteInteger(st.rotationQuarterTurns) ||

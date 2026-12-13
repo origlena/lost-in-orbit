@@ -1,10 +1,32 @@
 import * as THREE from 'three';
+import { AssetManager } from '../assets/AssetManager';
 import { AudioSystem, FootstepSurface } from '../engine/AudioSystem';
 import { InputSnapshot, PlayerState } from '../engine/types';
+import {
+  AstronautCharacter,
+  AstronautCharacterLoadOptions,
+  AstronautCharacterLoadResult,
+} from '../gameplay/character/AstronautCharacter';
 import { VoxelBlockType } from '../world/VoxelTypes';
-import { WorldManager } from '../world/WorldManager';
-import { AstronautCharacter } from './AstronautCharacter';
-import { PhysicsAuxState, stepPlayerPhysics } from './VoxelPhysics';
+import { SurfaceSample, WorldSurfaceType } from '../world/runtime/WorldRuntimeTypes';
+import {
+  PhysicsAuxState,
+  stepPlayerPhysics,
+  WorldCollisionQuery,
+} from './VoxelPhysics';
+
+export interface PlayerWorldQuery extends WorldCollisionQuery {
+  getSurfaceAt?: (x: number, z: number) => SurfaceSample | null;
+  getSurfaceY?: (wx: number, wz: number) => number;
+  getBlock?: (wx: number, wy: number, wz: number) => VoxelBlockType;
+}
+
+function mapSurfaceTypeToFootstep(surface: WorldSurfaceType): FootstepSurface {
+  if (surface === 'alloy') return 'alloy';
+  if (surface === 'crystal') return 'crystal';
+  if (surface === 'basalt' || surface === 'obsidian') return 'basalt';
+  return 'regolith';
+}
 
 function mapBlockToSurface(block: VoxelBlockType): FootstepSurface {
   if (block === VoxelBlockType.ALLOY_PLATE) return 'alloy';
@@ -13,6 +35,33 @@ function mapBlockToSurface(block: VoxelBlockType): FootstepSurface {
     return 'basalt';
   }
   return 'regolith';
+}
+
+function querySurfaceHeight(world: PlayerWorldQuery, x: number, z: number): number {
+  const sample = world.getSurfaceAt?.(x, z);
+  if (sample) return sample.height;
+  if (world.getSurfaceY) {
+    return world.getSurfaceY(Math.floor(x), Math.floor(z));
+  }
+  return 6;
+}
+
+function queryFootstepSurface(
+  world: PlayerWorldQuery,
+  x: number,
+  y: number,
+  z: number
+): FootstepSurface {
+  if (world.getBlock) {
+    const underBlock = world.getBlock(
+      Math.floor(x),
+      Math.floor(y - 0.15),
+      Math.floor(z)
+    );
+    return mapBlockToSurface(underBlock);
+  }
+  const sample = world.getSurfaceAt?.(x, z);
+  return sample ? mapSurfaceTypeToFootstep(sample.surfaceType) : 'regolith';
 }
 
 /**
@@ -33,13 +82,13 @@ export class PlayerController {
 
   constructor(
     scene: THREE.Scene,
-    world: WorldManager,
+    world: PlayerWorldQuery,
     enableShadows: boolean,
     playerId = 'local-player'
   ) {
     const spawnX = 0.5;
     const spawnZ = 1.5;
-    const spawnY = world.getSurfaceY(Math.floor(spawnX), Math.floor(spawnZ));
+    const spawnY = querySurfaceHeight(world, spawnX, spawnZ);
 
     this.state = {
       id: playerId,
@@ -58,10 +107,17 @@ export class PlayerController {
     this.character.sync(this.state, 0.016, 0, spawnY);
   }
 
-  public resetToSpawn(world: WorldManager): void {
+  public initializeCharacterVisuals(
+    assetManager: AssetManager,
+    options?: AstronautCharacterLoadOptions
+  ): Promise<AstronautCharacterLoadResult> {
+    return this.character.loadFromAssetManager(assetManager, options);
+  }
+
+  public resetToSpawn(world: PlayerWorldQuery): void {
     const spawnX = 0.5;
     const spawnZ = 1.5;
-    const spawnY = world.getSurfaceY(Math.floor(spawnX), Math.floor(spawnZ));
+    const spawnY = querySurfaceHeight(world, spawnX, spawnZ);
 
     this.state.position.x = spawnX;
     this.state.position.y = spawnY;
@@ -87,7 +143,7 @@ export class PlayerController {
     yaw: number,
     pitch: number,
     bodyYaw: number,
-    world: WorldManager
+    world: PlayerWorldQuery
   ): void {
     this.state.position.x = position.x;
     this.state.position.y = position.y;
@@ -106,9 +162,10 @@ export class PlayerController {
     this.footstepDistance = 0;
     this.wasMoving = false;
 
-    const groundBelowY = world.getSurfaceY(
-      Math.floor(this.state.position.x),
-      Math.floor(this.state.position.z)
+    const groundBelowY = querySurfaceHeight(
+      world,
+      this.state.position.x,
+      this.state.position.z
     );
     this.state.grounded = Math.abs(this.state.position.y - groundBelowY) <= 0.15;
     this.character.sync(this.state, 0.016, 0, groundBelowY);
@@ -117,7 +174,7 @@ export class PlayerController {
   public update(
     dt: number,
     input: InputSnapshot,
-    world: WorldManager,
+    world: PlayerWorldQuery,
     audio: AudioSystem
   ): void {
     const step = stepPlayerPhysics(this.state, this.aux, input, dt, world);
@@ -141,25 +198,30 @@ export class PlayerController {
       this.footstepDistance += step.distanceMovedXZ;
       if (this.footstepDistance >= 1.55) {
         this.footstepDistance = 0;
-        const bx = Math.floor(this.state.position.x);
-        const by = Math.floor(this.state.position.y - 0.15);
-        const bz = Math.floor(this.state.position.z);
-        const underBlock = world.getBlock(bx, by, bz);
-        audio.playFootstep(mapBlockToSurface(underBlock));
+        audio.playFootstep(
+          queryFootstepSurface(
+            world,
+            this.state.position.x,
+            this.state.position.y,
+            this.state.position.z
+          )
+        );
       }
     }
 
-    const groundBelowY = world.getSurfaceY(
-      Math.floor(this.state.position.x),
-      Math.floor(this.state.position.z)
+    const groundBelowY = querySurfaceHeight(
+      world,
+      this.state.position.x,
+      this.state.position.z
     );
     this.character.sync(this.state, dt, step.distanceMovedXZ, groundBelowY);
   }
 
-  public updateIdleOnly(dt: number, world: WorldManager): void {
-    const groundBelowY = world.getSurfaceY(
-      Math.floor(this.state.position.x),
-      Math.floor(this.state.position.z)
+  public updateIdleOnly(dt: number, world: PlayerWorldQuery): void {
+    const groundBelowY = querySurfaceHeight(
+      world,
+      this.state.position.x,
+      this.state.position.z
     );
     this.character.sync(this.state, dt, 0, groundBelowY);
   }

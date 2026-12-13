@@ -15,6 +15,7 @@ export interface InputCallbacks {
   onToggleResearch?: () => void;
   onToggleCodex?: () => void;
   onToggleCreatureGuide?: () => void;
+  onToggleMysteryBoard?: () => void;
   onScan?: () => void;
   onSkipCinematic: () => void;
   onCinematicInteract?: () => void;
@@ -440,6 +441,11 @@ export class InputManager {
         if (e.code === 'KeyU') {
           e.preventDefault();
           this.callbacks.onToggleCreatureGuide?.();
+          return;
+        }
+        if (e.code === 'KeyY') {
+          e.preventDefault();
+          this.callbacks.onToggleMysteryBoard?.();
           return;
         }
       }

@@ -43,12 +43,15 @@ export class CreatureHabitatSystem {
       return HabitatZone.FROZEN_CAVES;
     }
 
+    if (pos.x <= -32 && pos.z <= -45) {
+      return HabitatZone.HIGH_CLIFFS;
+    }
     const distFromOrigin = Math.hypot(pos.x, pos.z);
+    if (pos.y >= 10.5 || distFromOrigin >= 95) {
+      return HabitatZone.HIGH_CLIFFS;
+    }
     if (distFromOrigin >= 35 && (pos.x > 25 || pos.z < -25)) {
       return HabitatZone.CRYSTAL_FIELDS;
-    }
-    if (pos.y >= 14 || distFromOrigin >= 90) {
-      return HabitatZone.HIGH_CLIFFS;
     }
     return HabitatZone.EQUATORIAL_BASIN;
   }

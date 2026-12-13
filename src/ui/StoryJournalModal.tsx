@@ -5,6 +5,7 @@ import {
   Compass,
   FileText,
   Film,
+  GitBranch,
   Lock,
   MapPin,
   RotateCcw,
@@ -26,9 +27,12 @@ import { OutpostHudSnapshot } from '../gameplay/outpost/OutpostTypes';
 import { SpaceflightHudSnapshot } from '../gameplay/spaceflight/SpaceflightTypes';
 import { StoryHudState, TutorialStepId } from '../gameplay/story/StoryTypes';
 import { UndergroundHudSnapshot } from '../gameplay/underground/UndergroundTypes';
+import type { CampaignHudState } from '../story/campaign';
+import { CampaignOverviewPanel } from './story/CampaignOverviewPanel';
 
 interface StoryJournalModalProps {
   story: StoryHudState;
+  campaign?: CampaignHudState;
   outpost: OutpostHudSnapshot;
   underground: UndergroundHudSnapshot;
   launchPrep: LaunchPrepHudSnapshot;
@@ -37,10 +41,12 @@ interface StoryJournalModalProps {
   onClose: () => void;
   onReplayTutorial: (id: TutorialStepId) => void;
   onReplayPrologue: () => void;
+  onOpenMysteryBoard?: () => void;
 }
 
 type JournalTab =
   | 'current'
+  | 'campaign'
   | 'completed'
   | 'logs'
   | 'discoveries'
@@ -48,6 +54,7 @@ type JournalTab =
 
 export function StoryJournalModal({
   story,
+  campaign,
   outpost,
   underground,
   launchPrep,
@@ -56,6 +63,7 @@ export function StoryJournalModal({
   onClose,
   onReplayTutorial,
   onReplayPrologue,
+  onOpenMysteryBoard,
 }: StoryJournalModalProps) {
   const [activeTab, setActiveTab] = useState<JournalTab>('current');
 
@@ -86,8 +94,13 @@ export function StoryJournalModal({
       story.unlockedJournalIds.includes(e.id)
   );
 
-  const tabs: Array<{ id: JournalTab; label: string; count?: number }> = [
+  const tabs: Array<{ id: JournalTab; label: string; count?: number | string }> = [
     { id: 'current', label: 'Current Mission' },
+    {
+      id: 'campaign',
+      label: 'Campaign',
+      count: campaign ? `${campaign.completedChapterCount}/${campaign.totalChapterCount}` : '20',
+    },
     { id: 'completed', label: 'Completed', count: completedMissions.length },
     { id: 'logs', label: 'Research Logs', count: unlockedLogs.length },
     { id: 'discoveries', label: 'Discoveries', count: unlockedDiscoveries.length },
@@ -108,8 +121,10 @@ export function StoryJournalModal({
         {/* Header */}
         <div className="px-3.5 sm:px-6 py-3 sm:py-3.5 border-b border-slate-700/60 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
           <div className="min-w-0">
-            <div className="font-mono-hud text-[9px] sm:text-[11px] tracking-[0.12em] sm:tracking-[0.14em] uppercase text-sky-300 truncate">
-              {story.campaignTitle} · {story.settingName}
+            <div className="font-mono-hud text-[9px] sm:text-[11px] tracking-[0.12em] sm:tracking-[0.14em] uppercase text-sky-300 truncate tabular-nums">
+              {campaign
+                ? `${story.campaignTitle} · Act ${campaign.currentActRoman} · Ch ${String(campaign.currentChapterNumber).padStart(2, '0')}/${campaign.totalChapterCount}`
+                : `${story.campaignTitle} · ${story.settingName}`}
             </div>
             <h2
               id="story-journal-heading"
@@ -120,6 +135,19 @@ export function StoryJournalModal({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {onOpenMysteryBoard && (
+              <button
+                type="button"
+                data-testid="journal-open-mystery-board"
+                onClick={onOpenMysteryBoard}
+                className="hud-button min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-sm text-[11px] sm:text-xs font-mono-hud flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <GitBranch className="w-3.5 h-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Mystery Board</span>
+                <span className="sm:hidden">Board</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="journal-replay-prologue"
@@ -193,7 +221,7 @@ export function StoryJournalModal({
                 aria-selected={active}
                 data-testid={`journal-tab-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
-                className={`min-h-[36px] px-3 py-1.5 rounded-sm text-xs font-mono-hud whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`min-h-[36px] px-2.5 py-1.5 rounded-sm text-xs font-mono-hud whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
                   active
                     ? 'bg-sky-500/20 text-sky-200 border border-sky-400/60 font-semibold'
                     : 'bg-[#090f20]/80 text-slate-300 border border-slate-700/50 hover:text-white'
@@ -538,6 +566,10 @@ export function StoryJournalModal({
                 </div>
               </section>
             </>
+          )}
+
+          {activeTab === 'campaign' && (
+            <CampaignOverviewPanel campaign={campaign} />
           )}
 
           {activeTab === 'completed' && (
